@@ -326,10 +326,17 @@ type alias EncryptionRequests =
     }
 
 
+{-| The message input is cleared as soon as send is pressed, before the browser has
+encrypted anything, so that pressing it again can't send the message a second time. What
+was in the input is kept here so it can be put back if encrypting fails.
+-}
 type alias PendingEncryptedMessage =
     { otherUserId : Id UserId
     , threadRoute : Message.ThreadRouteWithRepliedTo
     , contentAndEmbeds : MessageContent (Id UserId) (Id ChannelId)
+    , draft : NonemptyString
+    , replyTo : Maybe (Message.RepliedTo ChannelMessageId)
+    , filesToUpload : Maybe (NonemptyDict (Id FileId) FileStatus)
     }
 
 
@@ -1374,7 +1381,8 @@ type ServerChange
     | Server_DiscordUpdateGuild (Discord.Id Discord.GuildId) GuildName (Maybe FileHash) (SeqDict (Discord.Id Discord.RoleId) DiscordRole)
     | Server_DiscordUpdateRole (Discord.Id Discord.GuildId) (Discord.Id Discord.RoleId) DiscordRole
     | Server_DiscordUpdateGuildCustomEmojis (Discord.Id Discord.GuildId) (SeqSet (Id CustomEmojiId))
-    | Server_UpdateDiscordMembers (Discord.Id Discord.GuildId) (MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) })
+    | Server_UpdateDiscordMembers (Discord.Id Discord.GuildId) (MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }) (SeqDict (Discord.Id Discord.UserId) PersonName)
+    | Server_DiscordGuildMemberNickname (Discord.Id Discord.GuildId) (Discord.Id Discord.UserId) (Maybe PersonName)
     | Server_DiscordGuildMemberJoined Time.Posix (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) (Discord.Id Discord.UserId) PersonName UserColor
     | Server_LinkedDiscordUserStickersLoaded (SeqDict (Id StickerId) StickerData)
     | Server_LinkedDiscordUserCustomEmojisLoaded (SeqDict (Id CustomEmojiId) CustomEmojiData)
