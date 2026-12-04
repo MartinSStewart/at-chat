@@ -510,10 +510,10 @@ previewDiscordGuilds time =
             MembersAndOwner.init
                 (SeqDict.singleton
                     previewDiscordUserId
-                    { joinedAt = Just time, roles = SeqSet.empty }
+                    { joinedAt = Just time, roles = SeqSet.empty, nickname = Nothing }
                 )
                 previewOtherDiscordUserId
-        , nicknames = SeqDict.empty
+                { joinedAt = Just time, roles = SeqSet.empty, nickname = Nothing }
         , stickers = SeqSet.empty
         , customEmojis = SeqSet.empty
         , roles = SeqDict.empty
@@ -705,6 +705,7 @@ previewGuild time =
                 |> SeqDict.insert previewUserId { joinedAt = previewMinutesAgo time 39500, lastPostedAt = Nothing }
             )
             (Id.fromInt 1)
+            { joinedAt = previewMinutesAgo time 39500, lastPostedAt = Nothing }
     , invites = SeqDict.empty
     , lastTypedAt =
         SeqDict.singleton
@@ -742,6 +743,7 @@ previewGameGuild time =
                 |> SeqDict.insert previewUserId { joinedAt = previewMinutesAgo time 59500, lastPostedAt = Nothing }
             )
             (Id.fromInt 1)
+            { joinedAt = previewMinutesAgo time 59500, lastPostedAt = Nothing }
     , invites = SeqDict.empty
     , lastTypedAt =
         SeqDict.singleton

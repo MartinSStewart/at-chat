@@ -188,7 +188,11 @@ init =
                         }
                       )
                     ]
-            , membersAndOwner = MembersAndOwner.init SeqDict.empty Broadcast.adminUserId
+            , membersAndOwner =
+                MembersAndOwner.init
+                    SeqDict.empty
+                    Broadcast.adminUserId
+                    { joinedAt = Time.millisToPosix 0, lastPostedAt = Nothing }
 
             --List.range 1 40
             --    |> List.map (\index -> ( Id.fromInt index, { joinedAt = Time.millisToPosix 0 } ))
@@ -2931,9 +2935,8 @@ addDiscordGuildData discordUserId data guild =
             guild.channels
             data.channels
     , membersAndOwner =
-        MembersAndOwner.addMember discordUserId { joinedAt = Nothing, roles = SeqSet.empty } guild.membersAndOwner
+        MembersAndOwner.addMember discordUserId { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing } guild.membersAndOwner
             |> Result.withDefault guild.membersAndOwner
-    , nicknames = guild.nicknames
     , stickers = guild.stickers
     , customEmojis = guild.customEmojis
     , roles = Pages.Admin.rolesToDict data.guild.roles
@@ -4184,7 +4187,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 richText =
                                                     RichText.fromNonemptyString
                                                         timezone
-                                                        (LocalState.withDiscordNicknames guild.nicknames guildMembers)
+                                                        (LocalState.withDiscordNicknames (MembersAndOwner.membersIncludingOwner guild.membersAndOwner) guildMembers)
                                                         (LocalState.guildChannelNames timezone guildMembers guild.channels)
                                                         text
                                             in
@@ -5378,7 +5381,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 richText =
                                     RichText.fromNonemptyString
                                         timezone
-                                        (LocalState.withDiscordNicknames guild.nicknames guildMembers)
+                                        (LocalState.withDiscordNicknames (MembersAndOwner.membersIncludingOwner guild.membersAndOwner) guildMembers)
                                         (LocalState.guildChannelNames timezone guildMembers guild.channels)
                                         newContent
                             in

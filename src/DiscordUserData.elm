@@ -77,8 +77,8 @@ username discordUser =
 {-| What a Discord user goes by in a guild: the nickname they set for themselves there, or
 their username if they didn't.
 -}
-nameIn : SeqDict (Discord.Id Discord.UserId) PersonName -> DiscordUserData -> String
-nameIn nicknames discordUser =
+nameIn : SeqDict (Discord.Id Discord.UserId) { a | nickname : Maybe PersonName } -> DiscordUserData -> String
+nameIn members discordUser =
     let
         userId : Discord.Id Discord.UserId
         userId =
@@ -92,9 +92,14 @@ nameIn nicknames discordUser =
                 NeedsAuthAgain data ->
                     data.user.id
     in
-    case SeqDict.get userId nicknames of
-        Just nickname ->
-            PersonName.toString nickname
+    case SeqDict.get userId members of
+        Just { nickname } ->
+            case nickname of
+                Just nickname2 ->
+                    PersonName.toString nickname2
+
+                Nothing ->
+                    username discordUser
 
         Nothing ->
             username discordUser

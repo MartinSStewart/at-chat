@@ -26,6 +26,7 @@ module LocalState exposing
     , DiscordFrontendChannel
     , DiscordFrontendGuild
     , DiscordGatewayStatus
+    , DiscordGuildMember
     , DiscordMessageAlreadyExists(..)
     , DiscordRole
     , DiscordThreadReload
@@ -104,9 +105,9 @@ module LocalState exposing
     , discordDmMemberIsTyping
     , discordGuildAvailableStickersAndCustomEmojis
     , discordGuildChannelMentions
+    , discordGuildMembersIn
     , discordGuildOrDmIdToLatestMessages
     , discordGuildOrDmIdToMessage
-    , discordNicknamesIn
     , discordTopicToDescription
     , discordTypingIn
     , discordUsersIn
@@ -306,12 +307,21 @@ type alias DeletedBackendGuild =
     { guild : BackendGuild, deletedAt : Time.Posix }
 
 
+{-| `nickname` is what the member set for themselves in this guild. Without one they go by their
+username there.
+-}
+type alias DiscordGuildMember =
+    { joinedAt : Maybe Time.Posix
+    , roles : SeqSet (Discord.Id Discord.RoleId)
+    , nickname : Maybe PersonName
+    }
+
+
 type alias DiscordBackendGuild =
     { name : GuildName
     , icon : Maybe FileHash
     , channels : SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
-    , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
-    , nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
+    , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) DiscordGuildMember
     , stickers : SeqSet (Id StickerId)
     , customEmojis : SeqSet (Id CustomEmojiId)
     , roles : SeqDict (Discord.Id Discord.RoleId) DiscordRole
@@ -335,8 +345,7 @@ type alias DiscordFrontendGuild =
     { name : GuildName
     , icon : Maybe FileHash
     , channels : SeqDict (Discord.Id Discord.ChannelId) DiscordFrontendChannel
-    , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
-    , nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
+    , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) DiscordGuildMember
     , stickers : SeqSet (Id StickerId)
     , customEmojis : SeqSet (Id CustomEmojiId)
     , roles : SeqDict (Discord.Id Discord.RoleId) DiscordRole
@@ -713,17 +722,17 @@ the nickname someone set for themselves in that guild, if they have one.
 discordUsersIn : DiscordGuildOrDmId -> LocalState -> SeqDict (Discord.Id Discord.UserId) DiscordFrontendUser
 discordUsersIn guildOrDmId local =
     withDiscordNicknames
-        (discordNicknamesIn guildOrDmId local)
+        (discordGuildMembersIn guildOrDmId local)
         (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
 
 
-discordNicknamesIn : DiscordGuildOrDmId -> LocalState -> SeqDict (Discord.Id Discord.UserId) PersonName
-discordNicknamesIn guildOrDmId local =
+discordGuildMembersIn : DiscordGuildOrDmId -> LocalState -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
+discordGuildMembersIn guildOrDmId local =
     case guildOrDmId of
         DiscordGuildOrDmId_Guild { guildId } ->
             case SeqDict.get guildId local.discordGuilds of
                 Just guild ->
-                    guild.nicknames
+                    MembersAndOwner.membersIncludingOwner guild.membersAndOwner
 
                 Nothing ->
                     SeqDict.empty
@@ -733,14 +742,21 @@ discordNicknamesIn guildOrDmId local =
 
 
 withDiscordNicknames :
-    SeqDict (Discord.Id Discord.UserId) PersonName
+    SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> SeqDict (Discord.Id Discord.UserId) { a | name : PersonName }
     -> SeqDict (Discord.Id Discord.UserId) { a | name : PersonName }
-withDiscordNicknames nicknames users =
+withDiscordNicknames members users =
     SeqDict.foldl
-        (\userId nickname users2 -> SeqDict.updateIfExists userId (\user -> { user | name = nickname }) users2)
+        (\userId member users2 ->
+            case member.nickname of
+                Just nickname ->
+                    SeqDict.updateIfExists userId (\user -> { user | name = nickname }) users2
+
+                Nothing ->
+                    users2
+        )
         users
-        nicknames
+        members
 
 
 threadMentionName :
@@ -1480,12 +1496,7 @@ type alias AdminData_GuildChannel =
 type alias AdminData_DiscordGuild =
     { name : GuildName
     , channels : SeqDict (Discord.Id Discord.ChannelId) AdminData_DiscordChannel
-    , membersAndOwner :
-        MembersAndOwner
-            (Discord.Id Discord.UserId)
-            { joinedAt : Maybe Time.Posix
-            , roles : SeqSet (Discord.Id Discord.RoleId)
-            }
+    , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) DiscordGuildMember
     , roles : SeqDict (Discord.Id Discord.RoleId) DiscordRole
     }
 
@@ -1895,7 +1906,7 @@ createGuild time userId guildName =
                 }
               )
             ]
-    , membersAndOwner = MembersAndOwner.init SeqDict.empty userId
+    , membersAndOwner = MembersAndOwner.init SeqDict.empty userId { joinedAt = time, lastPostedAt = Nothing }
     , bannedUsers = SeqSet.empty
     , invites = SeqDict.empty
     , lastTypedAt = SeqDict.empty

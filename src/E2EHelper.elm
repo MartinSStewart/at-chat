@@ -3345,7 +3345,7 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_DiscordUpdateGuildCustomEmojis _ _ ->
                             True
 
-                        Types.Server_UpdateDiscordMembers _ _ _ ->
+                        Types.Server_UpdateDiscordMembers _ _ ->
                             True
 
                         Types.Server_DiscordGuildMemberNickname _ _ _ ->

@@ -74,7 +74,7 @@ import Id exposing (ChannelId, ChannelMessageId, GamePublicId, GuildId, GuildOrD
 import IdArray exposing (IdArray)
 import List.Nonempty exposing (Nonempty)
 import Local exposing (ChangeId)
-import LocalState exposing (PrivateVapidKey(..))
+import LocalState exposing (DiscordGuildMember, PrivateVapidKey(..))
 import MembersAndOwner exposing (IsMember(..))
 import Message exposing (Message(..), ThreadRouteWithRepliedTo(..), UserTextMessageData)
 import MuteSettings
@@ -82,7 +82,7 @@ import MyUi
 import NonemptyDict
 import NonemptySet
 import OneToOne exposing (OneToOne)
-import PersonName exposing (PersonName)
+import PersonName
 import Ports exposing (SubscribeData)
 import Postmark
 import RichText exposing (RichText)
@@ -737,11 +737,11 @@ discordGuildMessageNotification usersMentioned time sender guildId channelId thr
                 Nothing ->
                     SeqDict.empty
 
-        nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
-        nicknames =
+        guildMembers : SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
+        guildMembers =
             case SeqDict.get guildId model.discordGuilds of
                 Just guild ->
-                    guild.nicknames
+                    MembersAndOwner.membersIncludingOwner guild.membersAndOwner
 
                 Nothing ->
                     SeqDict.empty
@@ -810,7 +810,7 @@ discordGuildMessageNotification usersMentioned time sender guildId channelId thr
                                 discordUser.linkedTo
                                 (case senderData of
                                     Just user ->
-                                        DiscordUserData.nameIn nicknames user
+                                        DiscordUserData.nameIn guildMembers user
 
                                     Nothing ->
                                         User.missingName
@@ -819,7 +819,7 @@ discordGuildMessageNotification usersMentioned time sender guildId channelId thr
                                 (\userId3 ->
                                     case SeqDict.get userId3 model.discordUsers of
                                         Just user3 ->
-                                            DiscordUserData.nameIn nicknames user3
+                                            DiscordUserData.nameIn guildMembers user3
 
                                         Nothing ->
                                             User.missingName
@@ -829,7 +829,7 @@ discordGuildMessageNotification usersMentioned time sender guildId channelId thr
                                     UserTextMessage message2 ->
                                         RichText.toStringWithGetter
                                             Time.utc
-                                            (DiscordUserData.nameIn nicknames)
+                                            (DiscordUserData.nameIn guildMembers)
                                             True
                                             model.discordUsers
                                             channels

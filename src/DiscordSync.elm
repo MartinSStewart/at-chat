@@ -56,7 +56,7 @@ import Json.Decode
 import Json.Encode
 import List.Extra
 import List.Nonempty exposing (Nonempty(..))
-import LocalState exposing (ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild, DiscordMessageAlreadyExists(..), DiscordRole, DiscordThreadReload, WebsocketClosedEvent(..))
+import LocalState exposing (ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild, DiscordGuildMember, DiscordMessageAlreadyExists(..), DiscordRole, DiscordThreadReload, WebsocketClosedEvent(..))
 import Log
 import MembersAndOwner exposing (IsMember(..), MembersAndOwner)
 import Message exposing (ChangeAttachments(..), Message(..), RepliedTo(..))
@@ -145,7 +145,7 @@ addOrRemoveDiscordReaction isAdding reaction model =
                                             , membersAndOwner =
                                                 MembersAndOwner.addMember
                                                     reaction.userId
-                                                    { joinedAt = Nothing, roles = SeqSet.empty }
+                                                    { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
                                                     guild.membersAndOwner
                                                     |> Result.withDefault guild.membersAndOwner
                                         }
@@ -1444,6 +1444,7 @@ handleDiscordCreateGuildMessage websocketJson discordGuildId content discordMess
                                                                         discordMessage.author.id
                                                                         { joinedAt = Just discordMessage.timestamp
                                                                         , roles = SeqSet.empty
+                                                                        , nickname = Nothing
                                                                         }
                                                                         guild.membersAndOwner
                                                                         |> Result.withDefault guild.membersAndOwner
@@ -1671,7 +1672,7 @@ handleDiscordCreateGuildMessage websocketJson discordGuildId content discordMess
                                                         , membersAndOwner =
                                                             MembersAndOwner.addMember
                                                                 discordMessage.author.id
-                                                                { joinedAt = Nothing, roles = SeqSet.empty }
+                                                                { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
                                                                 guild.membersAndOwner
                                                                 |> Result.withDefault guild.membersAndOwner
                                                         , lastTypedAt = SeqDict.remove discordMessage.author.id guild.lastTypedAt
@@ -2500,6 +2501,7 @@ discordUserWebsocketMsg discordUserId discordMsg model =
                                                                                         participant.userId
                                                                                         { joinedAt = Just member.joinedAt
                                                                                         , roles = SeqSet.fromList member.roles
+                                                                                        , nickname = nicknameFromDiscord member.nickname
                                                                                         }
                                                                                         guild2.membersAndOwner
                                                                               }
@@ -2565,7 +2567,6 @@ discordUserWebsocketMsg discordUserId discordMsg model =
                                                 { guild
                                                     | membersAndOwner =
                                                         MembersAndOwner.removeMember userId guild.membersAndOwner
-                                                    , nicknames = SeqDict.remove userId guild.nicknames
                                                 }
                                                 model2.discordGuilds
                                     }
@@ -3673,14 +3674,23 @@ handleGuildMemberUpdate guildId maybeNickname guildMember model2 =
     case SeqDict.get guildId model2.discordGuilds of
         Just guild ->
             let
-                nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
-                nicknames =
+                previousNickname : Maybe PersonName
+                previousNickname =
+                    case SeqDict.get guildMember.user.id (MembersAndOwner.membersIncludingOwner guild.membersAndOwner) of
+                        Just member ->
+                            member.nickname
+
+                        Nothing ->
+                            Nothing
+
+                nickname : Maybe PersonName
+                nickname =
                     case maybeNickname of
-                        Included nickname ->
-                            setNickname guildMember.user.id nickname guild.nicknames
+                        Included nickname2 ->
+                            nicknameFromDiscord nickname2
 
                         Missing ->
-                            guild.nicknames
+                            previousNickname
 
                 modelWithMember : BackendModel
                 modelWithMember =
@@ -3695,9 +3705,9 @@ handleGuildMemberUpdate guildId maybeNickname guildMember model2 =
                                             guildMember.user.id
                                             { joinedAt = Just guildMember.joinedAt
                                             , roles = SeqSet.fromList guildMember.roles
+                                            , nickname = nickname
                                             }
                                             guild.membersAndOwner
-                                    , nicknames = nicknames
                                 }
                                 model2.discordGuilds
                     }
@@ -3705,15 +3715,13 @@ handleGuildMemberUpdate guildId maybeNickname guildMember model2 =
             ( modelWithMember
             , Command.batch
                 [ getUserAvatars model2.serverSecret model2.discordUsers [ guildMember.user ]
-                , if SeqDict.get guildMember.user.id nicknames == SeqDict.get guildMember.user.id guild.nicknames then
+                , if nickname == previousNickname then
                     Command.none
 
                   else
                     Broadcast.toDiscordGuild
                         guildId
-                        (Server_DiscordGuildMemberNickname guildId guildMember.user.id (SeqDict.get guildMember.user.id nicknames)
-                            |> ServerChange
-                        )
+                        (Server_DiscordGuildMemberNickname guildId guildMember.user.id nickname |> ServerChange)
                         modelWithMember
                 ]
             )
@@ -3724,21 +3732,17 @@ handleGuildMemberUpdate guildId maybeNickname guildMember model2 =
 
 {-| `Nothing` means the member has no nickname in the guild and goes by their username there.
 -}
-setNickname :
-    Discord.Id Discord.UserId
-    -> Maybe String
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
-setNickname userId maybeNickname nicknames =
+nicknameFromDiscord : Maybe String -> Maybe PersonName
+nicknameFromDiscord maybeNickname =
     case Maybe.map String.trim maybeNickname of
         Just "" ->
-            SeqDict.remove userId nicknames
+            Nothing
 
         Just nickname ->
-            SeqDict.insert userId (PersonName.fromStringLossy nickname) nicknames
+            Just (PersonName.fromStringLossy nickname)
 
         Nothing ->
-            SeqDict.remove userId nicknames
+            Nothing
 
 
 handleTypingStarted : Discord.TypingStart -> BackendModel -> ( BackendModel, Command BackendOnly ToFrontend msg )
@@ -4119,7 +4123,7 @@ handleReadySupplementalData data model =
                 case SeqDict.get guildId model2.discordGuilds of
                     Just guild ->
                         let
-                            updatedMembers : MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
+                            updatedMembers : MembersAndOwner (Discord.Id Discord.UserId) DiscordGuildMember
                             updatedMembers =
                                 List.foldl
                                     (\mergedMember state ->
@@ -4127,17 +4131,11 @@ handleReadySupplementalData data model =
                                             mergedMember.userId
                                             { joinedAt = Just mergedMember.joinedAt
                                             , roles = SeqSet.fromList mergedMember.roles
+                                            , nickname = nicknameFromDiscord mergedMember.nick
                                             }
                                             state
                                     )
                                     guild.membersAndOwner
-                                    mergedMembers
-
-                            nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
-                            nicknames =
-                                List.foldl
-                                    (\mergedMember state -> setNickname mergedMember.userId mergedMember.nick state)
-                                    guild.nicknames
                                     mergedMembers
 
                             model3 : BackendModel
@@ -4146,14 +4144,14 @@ handleReadySupplementalData data model =
                                     | discordGuilds =
                                         SeqDict.insert
                                             guildId
-                                            { guild | membersAndOwner = updatedMembers, nicknames = nicknames }
+                                            { guild | membersAndOwner = updatedMembers }
                                             model2.discordGuilds
                                 }
                         in
                         ( model3
                         , Broadcast.toDiscordGuild
                             guildId
-                            (Server_UpdateDiscordMembers guildId updatedMembers nicknames |> ServerChange)
+                            (Server_UpdateDiscordMembers guildId updatedMembers |> ServerChange)
                             model3
                             :: cmds
                         )
@@ -4534,15 +4532,13 @@ addDiscordGuild existingStickers existingCustomEmojis members guild discordGuild
                                 (\member dict ->
                                     MembersAndOwner.addOrUpdateMember
                                         member.userId
-                                        { joinedAt = Just member.joinedAt, roles = SeqSet.fromList member.roles }
+                                        { joinedAt = Just member.joinedAt
+                                        , roles = SeqSet.fromList member.roles
+                                        , nickname = nicknameFromDiscord member.nick
+                                        }
                                         dict
                                 )
                                 existingGuild.membersAndOwner
-                                members
-                        , nicknames =
-                            List.foldl
-                                (\member nicknames -> setNickname member.userId member.nick nicknames)
-                                existingGuild.nicknames
                                 members
                         , stickers =
                             List.filterMap
@@ -4579,18 +4575,26 @@ addDiscordGuild existingStickers existingCustomEmojis members guild discordGuild
                             (List.map
                                 (\member ->
                                     ( member.userId
-                                    , { joinedAt = Just member.joinedAt, roles = SeqSet.fromList member.roles }
+                                    , { joinedAt = Just member.joinedAt
+                                      , roles = SeqSet.fromList member.roles
+                                      , nickname = nicknameFromDiscord member.nick
+                                      }
                                     )
                                 )
                                 members
                                 |> SeqDict.fromList
                             )
                             guild.properties.ownerId
-                    , nicknames =
-                        List.foldl
-                            (\member nicknames -> setNickname member.userId member.nick nicknames)
-                            SeqDict.empty
-                            members
+                            (case List.filter (\member -> member.userId == guild.properties.ownerId) members of
+                                member :: _ ->
+                                    { joinedAt = Just member.joinedAt
+                                    , roles = SeqSet.fromList member.roles
+                                    , nickname = nicknameFromDiscord member.nick
+                                    }
+
+                                [] ->
+                                    { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
+                            )
                     , stickers =
                         List.filterMap
                             (\sticker -> OneToOne.second sticker.id existingStickers)
@@ -5107,15 +5111,13 @@ handleListGuildMembersResponse chunkData model =
                                 (\member guildMembers ->
                                     MembersAndOwner.addOrUpdateMember
                                         member.user.id
-                                        { joinedAt = Just member.joinedAt, roles = SeqSet.fromList member.roles }
+                                        { joinedAt = Just member.joinedAt
+                                        , roles = SeqSet.fromList member.roles
+                                        , nickname = nicknameFromDiscord member.nickname
+                                        }
                                         guildMembers
                                 )
                                 guild.membersAndOwner
-                                chunkData.members
-                        , nicknames =
-                            List.foldl
-                                (\member nicknames -> setNickname member.user.id member.nickname nicknames)
-                                guild.nicknames
                                 chunkData.members
                     }
                 )

@@ -457,7 +457,7 @@ discordMentionInDeletedThreadTest =
                             , dateDividerDrawings = SeqDict.empty
                             , permissionOverwrites = []
                             }
-                    , membersAndOwner = MembersAndOwner.init SeqDict.empty currentUserId
+                    , membersAndOwner = MembersAndOwner.init SeqDict.empty currentUserId { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
                     , stickers = SeqSet.empty
                     , customEmojis = SeqSet.empty
                     , roles = SeqDict.empty

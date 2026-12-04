@@ -83,7 +83,7 @@ import Icons
 import Id exposing (ChannelId, GuildId, Id, UserId)
 import Json.Decode
 import List.Nonempty exposing (Nonempty)
-import LocalState exposing (AdminData, AdminDataStatus(..), AdminData_DeletedGuild, AdminData_DiscordChannel, AdminData_DiscordDmChannel, AdminData_DiscordGuild, AdminData_DmChannel, AdminData_Guild, AdminData_SlackDmChannel, AdminData_SlackWorkspace, AdminStatus(..), BackupContents(..), ConnectionData, DeleteOrphanedFilesStatus(..), DiscordGatewayStatus, DiscordRole, DiscordUserData_ForAdmin(..), LastBackup, LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), LocalState, LogWithTime, PrivateVapidKey(..), ServerSecretStatus(..), WebsocketClosedEvent(..), WordSpellingGameStatus(..))
+import LocalState exposing (AdminData, AdminDataStatus(..), AdminData_DeletedGuild, AdminData_DiscordChannel, AdminData_DiscordDmChannel, AdminData_DiscordGuild, AdminData_DmChannel, AdminData_Guild, AdminData_SlackDmChannel, AdminData_SlackWorkspace, AdminStatus(..), BackupContents(..), ConnectionData, DeleteOrphanedFilesStatus(..), DiscordGatewayStatus, DiscordGuildMember, DiscordRole, DiscordUserData_ForAdmin(..), LastBackup, LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), LocalState, LogWithTime, PrivateVapidKey(..), ServerSecretStatus(..), WebsocketClosedEvent(..), WordSpellingGameStatus(..))
 import Log
 import MembersAndOwner
 import Message exposing (Message)
@@ -4218,7 +4218,7 @@ discordGuildsSection isMobile expandedSections expandedDiscordGuilds adminData =
                                     owner =
                                         MembersAndOwner.owner guild.membersAndOwner
 
-                                    members : SeqDict (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
+                                    members : SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
                                     members =
                                         MembersAndOwner.members guild.membersAndOwner
                                 in
@@ -4285,7 +4285,7 @@ discordGuildsSection isMobile expandedSections expandedDiscordGuilds adminData =
                                                         )
                                                         discordUsers
                                                     )
-                                                    (SeqDict.insert owner { joinedAt = Nothing, roles = SeqSet.empty } members)
+                                                    (MembersAndOwner.membersIncludingOwner guild.membersAndOwner)
                                                     |> SeqDict.keys
                                         in
                                         Ui.column
@@ -4590,7 +4590,7 @@ guild id). The guild owner's roles aren't tracked, so only regular members appea
 discordGuildRoleMembers :
     Discord.Id Discord.GuildId
     -> SeqDict (Discord.Id Discord.RoleId) DiscordRole
-    -> SeqDict (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> SeqDict (Discord.Id Discord.UserId) DiscordUserData_ForAdmin
     -> Element Msg
 discordGuildRoleMembers guildId roles members discordUsers =

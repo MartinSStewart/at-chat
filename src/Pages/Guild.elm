@@ -86,7 +86,7 @@ import Json.Decode
 import LinkedAndOtherDiscordUsers
 import List.Extra
 import List.Nonempty exposing (Nonempty)
-import LocalState exposing (DiscordFrontendChannel, DiscordFrontendGuild, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
+import LocalState exposing (DiscordFrontendChannel, DiscordFrontendGuild, DiscordGuildMember, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
 import Maybe.Extra
 import MembersAndOwner exposing (IsMember(..), MembersAndOwner)
 import Message exposing (CallRecording, GameType(..), Message(..), MessageContent, RepliedTo(..), UserTextMessageDrawings)
@@ -2687,7 +2687,7 @@ discordChannelViewers :
     Discord.Id Discord.GuildId
     -> DiscordFrontendGuild
     -> Discord.Id Discord.ChannelId
-    -> Maybe (SeqDict (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) })
+    -> Maybe (SeqDict (Discord.Id Discord.UserId) DiscordGuildMember)
 discordChannelViewers guildId guild channelId =
     case SeqDict.get channelId guild.channels of
         Just channel ->
@@ -3749,7 +3749,7 @@ discordChannelView routeData guild loggedIn local model =
                                         ++ " / "
                                         ++ threadPreviewText
                                             local.localUser.timezone
-                                            (LocalState.withDiscordNicknames guild.nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers))
+                                            (LocalState.withDiscordNicknames (MembersAndOwner.membersIncludingOwner guild.membersAndOwner) (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers))
                                             (LocalState.discordChannelMentions
                                                 (DiscordGuildOrDmId_Guild
                                                     { currentUserId = routeData.currentDiscordUserId
@@ -4967,9 +4967,9 @@ discordConversationViewHelper :
     -> List ( String, Element FrontendMsg_ )
 discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNoThread maybeUrlMessageId channel loggedIn local model =
     let
-        nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
-        nicknames =
-            LocalState.discordNicknamesIn guildOrDmIdNoThread local
+        guildMembers : SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
+        guildMembers =
+            LocalState.discordGuildMembersIn guildOrDmIdNoThread local
 
         guildOrDmId : ( AnyGuildOrDmId, ThreadRoute )
         guildOrDmId =
@@ -5151,7 +5151,7 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                                                     )
                                                     revealedSpoilers
                                                     local.localUser
-                                                    nicknames
+                                                    guildMembers
                                                     message
                                                     |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
 
@@ -5165,7 +5165,7 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                                                     )
                                                     revealedSpoilers
                                                     local.localUser
-                                                    nicknames
+                                                    guildMembers
                                                     message
                                                     (case guildOrDmIdNoThread of
                                                         DiscordGuildOrDmId_Guild { guildId } ->
@@ -5191,7 +5191,7 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                                                     )
                                                     revealedSpoilers
                                                     local.localUser
-                                                    nicknames
+                                                    guildMembers
                                                     message
                                                     repliedToMessage
                                                     |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
@@ -5223,7 +5223,7 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                                                     revealedSpoilers
                                                     currentDiscordUserId
                                                     local.localUser
-                                                    nicknames
+                                                    guildMembers
                                                     index
                                                     thread
                                                     message
@@ -5611,9 +5611,9 @@ discordThreadConversationViewHelper :
     -> List ( String, Element FrontendMsg_ )
 discordThreadConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNoThread threadId maybeUrlMessageId thread loggedIn local model =
     let
-        nicknames : SeqDict (Discord.Id Discord.UserId) PersonName
-        nicknames =
-            LocalState.discordNicknamesIn guildOrDmIdNoThread local
+        guildMembers : SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
+        guildMembers =
+            LocalState.discordGuildMembersIn guildOrDmIdNoThread local
 
         channels : SeqDict ( Discord.Id Discord.ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
         channels =
@@ -5788,7 +5788,7 @@ discordThreadConversationViewHelper lastViewedIndex currentDiscordUserId guildOr
                                             )
                                             revealedSpoilers
                                             local.localUser
-                                            nicknames
+                                            guildMembers
                                             message
                                             |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
 
@@ -6060,7 +6060,7 @@ decodeMessageIndex packed =
     }
 
 
-{-| Discord's lazy message views take the guild's nicknames on top of what the other message
+{-| Discord's lazy message views take the guild's members (for their nicknames) on top of what the other message
 views take, more arguments than `Ui.Lazy` goes up to, and the Int `encodeMessageView` packs has no
 bits left for the message indices. `Ui.Lazy` compares strings by value just like Ints, so the view
 data, the message indices and the current Discord user travel as one string.
@@ -8125,10 +8125,10 @@ discordMessageViewNotThreadStarter :
     String
     -> SeqDict (Id ChannelMessageId) (NonemptySet Int)
     -> LocalUser
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> Element MessageViewMsg
-discordMessageViewNotThreadStarter packed revealedSpoilers localUser nicknames message =
+discordMessageViewNotThreadStarter packed revealedSpoilers localUser guildMembers message =
     let
         { data, messageIndexAndReplyMessageIndex, currentDiscordUserId } =
             decodeDiscordMessageView packed
@@ -8156,7 +8156,7 @@ discordMessageViewNotThreadStarter packed revealedSpoilers localUser nicknames m
         highlight
         isHovered
         currentDiscordUserId
-        (LocalState.withDiscordNicknames nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
+        (LocalState.withDiscordNicknames guildMembers (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
         SeqDict.empty
         localUser
         Nothing
@@ -8169,11 +8169,11 @@ discordMessageViewNotThreadStarterWithReply :
     String
     -> SeqDict (Id ChannelMessageId) (NonemptySet Int)
     -> LocalUser
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> Element MessageViewMsg
-discordMessageViewNotThreadStarterWithReply packed revealedSpoilers localUser nicknames message replyMessage =
+discordMessageViewNotThreadStarterWithReply packed revealedSpoilers localUser guildMembers message replyMessage =
     let
         { data, messageIndexAndReplyMessageIndex, currentDiscordUserId } =
             decodeDiscordMessageView packed
@@ -8193,7 +8193,7 @@ discordMessageViewNotThreadStarterWithReply packed revealedSpoilers localUser ni
         highlight
         isHovered
         currentDiscordUserId
-        (LocalState.withDiscordNicknames nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
+        (LocalState.withDiscordNicknames guildMembers (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
         SeqDict.empty
         localUser
         (Just (RepliedToView_Message (Id.fromInt replyMessageIndex) replyMessage))
@@ -8206,11 +8206,11 @@ discordMessageViewNotThreadStarterWithChannelMention :
     String
     -> SeqDict (Id ChannelMessageId) (NonemptySet Int)
     -> LocalUser
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> SeqDict (Discord.Id Discord.ChannelId) DiscordFrontendChannel
     -> Element MessageViewMsg
-discordMessageViewNotThreadStarterWithChannelMention packed revealedSpoilers localUser nicknames message guildChannels =
+discordMessageViewNotThreadStarterWithChannelMention packed revealedSpoilers localUser guildMembers message guildChannels =
     let
         { data, messageIndexAndReplyMessageIndex, currentDiscordUserId } =
             decodeDiscordMessageView packed
@@ -8230,7 +8230,7 @@ discordMessageViewNotThreadStarterWithChannelMention packed revealedSpoilers loc
         highlight
         isHovered
         currentDiscordUserId
-        (LocalState.withDiscordNicknames nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
+        (LocalState.withDiscordNicknames guildMembers (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
         (LocalState.discordGuildChannelMentions localUser guildChannels)
         localUser
         Nothing
@@ -8244,12 +8244,12 @@ discordMessageViewThreadStarter :
     -> SeqDict (Id ChannelMessageId) (NonemptySet Int)
     -> Discord.Id Discord.UserId
     -> LocalUser
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> Int
     -> DiscordFrontendThread
     -> Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> Element MessageViewMsg
-discordMessageViewThreadStarter data revealedSpoilers currentDiscordUserId localUser nicknames messageIndex thread message =
+discordMessageViewThreadStarter data revealedSpoilers currentDiscordUserId localUser guildMembers messageIndex thread message =
     let
         { containerWidth, highlight, isHovered, isMobile, time } =
             decodeMessageView data
@@ -8263,7 +8263,7 @@ discordMessageViewThreadStarter data revealedSpoilers currentDiscordUserId local
         highlight
         isHovered
         currentDiscordUserId
-        (LocalState.withDiscordNicknames nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
+        (LocalState.withDiscordNicknames guildMembers (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
         SeqDict.empty
         localUser
         Nothing
@@ -8305,10 +8305,10 @@ discordThreadMessageViewLazy :
     String
     -> SeqDict (Id ThreadMessageId) (NonemptySet Int)
     -> LocalUser
-    -> SeqDict (Discord.Id Discord.UserId) PersonName
+    -> SeqDict (Discord.Id Discord.UserId) DiscordGuildMember
     -> Message ThreadMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
     -> Element MessageViewMsg
-discordThreadMessageViewLazy packed revealedSpoilers localUser nicknames message =
+discordThreadMessageViewLazy packed revealedSpoilers localUser guildMembers message =
     let
         { data, messageIndexAndReplyMessageIndex, currentDiscordUserId } =
             decodeDiscordMessageView packed
@@ -8326,7 +8326,7 @@ discordThreadMessageViewLazy packed revealedSpoilers localUser nicknames message
         revealedSpoilers
         highlight
         isHovered
-        (LocalState.withDiscordNicknames nicknames (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
+        (LocalState.withDiscordNicknames guildMembers (LinkedAndOtherDiscordUsers.allDiscordUsers localUser.discordUsers))
         SeqDict.empty
         currentDiscordUserId
         localUser

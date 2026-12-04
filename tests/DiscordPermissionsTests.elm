@@ -257,11 +257,12 @@ adminGuild roles =
     , membersAndOwner =
         MembersAndOwner.init
             (SeqDict.fromList
-                [ ( userId, { joinedAt = Nothing, roles = SeqSet.singleton (roleId 2) } )
-                , ( secondUserId, { joinedAt = Nothing, roles = SeqSet.singleton (roleId 3) } )
+                [ ( userId, { joinedAt = Nothing, roles = SeqSet.singleton (roleId 2), nickname = Nothing } )
+                , ( secondUserId, { joinedAt = Nothing, roles = SeqSet.singleton (roleId 3), nickname = Nothing } )
                 ]
             )
             ownerId
+            { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
     , roles =
         List.map
             (\( id, permissions ) -> ( id, { name = "role", description = Nothing, permissions = permissions } ))

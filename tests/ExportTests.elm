@@ -166,7 +166,7 @@ guildWithChannels channelIds =
     , name = guildName
     , icon = Nothing
     , channels = List.map (\channelId -> ( Id.fromInt channelId, channel )) channelIds |> SeqDict.fromList
-    , membersAndOwner = MembersAndOwner.init SeqDict.empty (Id.fromInt 0)
+    , membersAndOwner = MembersAndOwner.init SeqDict.empty (Id.fromInt 0) { joinedAt = Time.millisToPosix 0, lastPostedAt = Nothing }
     , bannedUsers = SeqSet.empty
     , invites = SeqDict.empty
     , lastTypedAt = SeqDict.empty
@@ -202,8 +202,7 @@ discordGuildWithChannels channelIds =
     { name = discordGuildName
     , icon = Nothing
     , channels = List.map (\channelId -> ( discordId channelId, discordChannel )) channelIds |> SeqDict.fromList
-    , membersAndOwner = MembersAndOwner.init SeqDict.empty (discordId 0)
-    , nicknames = SeqDict.empty
+    , membersAndOwner = MembersAndOwner.init SeqDict.empty (discordId 0) { joinedAt = Nothing, roles = SeqSet.empty, nickname = Nothing }
     , stickers = SeqSet.empty
     , customEmojis = SeqSet.empty
     , roles = SeqDict.empty

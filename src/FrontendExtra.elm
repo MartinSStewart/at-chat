@@ -7326,12 +7326,12 @@ changeUpdate localMsg local =
                                 local.discordGuilds
                     }
 
-                Server_UpdateDiscordMembers guildId members nicknames ->
+                Server_UpdateDiscordMembers guildId members ->
                     { local
                         | discordGuilds =
                             SeqDict.updateIfExists
                                 guildId
-                                (\guild -> { guild | membersAndOwner = members, nicknames = nicknames })
+                                (\guild -> { guild | membersAndOwner = members })
                                 local.discordGuilds
                     }
 
@@ -7342,13 +7342,11 @@ changeUpdate localMsg local =
                                 guildId
                                 (\guild ->
                                     { guild
-                                        | nicknames =
-                                            case maybeNickname of
-                                                Just nickname ->
-                                                    SeqDict.insert userId nickname guild.nicknames
-
-                                                Nothing ->
-                                                    SeqDict.remove userId guild.nicknames
+                                        | membersAndOwner =
+                                            MembersAndOwner.updateMember
+                                                userId
+                                                (\member -> { member | nickname = maybeNickname })
+                                                guild.membersAndOwner
                                     }
                                 )
                                 local.discordGuilds
@@ -7368,7 +7366,7 @@ changeUpdate localMsg local =
                                         | membersAndOwner =
                                             MembersAndOwner.addMember
                                                 userJoinedId
-                                                { joinedAt = Just time, roles = SeqSet.empty }
+                                                { joinedAt = Just time, roles = SeqSet.empty, nickname = Nothing }
                                                 guild.membersAndOwner
                                                 |> Result.withDefault guild.membersAndOwner
                                         , channels =
