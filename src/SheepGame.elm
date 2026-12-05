@@ -1838,7 +1838,6 @@ questionInput localUser loggedIn users index question =
                 |> Ui.el
                     (Ui.heightMax 300
                         :: Ui.id (Dom.idToString (inputContainerId (QuestionInput questionId)))
-                        :: Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 }
                         :: MessageInput.containerAttributes True
                     )
                 |> Ui.el []
@@ -2448,7 +2447,6 @@ answerInput localUser loggedIn questionId answer =
                 |> Ui.el
                     (Ui.heightMax 200
                         :: Ui.id (Dom.idToString (inputContainerId (AnswerInput questionId)))
-                        :: Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 }
                         :: MessageInput.containerAttributes True
                     )
                 |> Ui.el []
@@ -2760,7 +2758,6 @@ notesInput localUser typedTextCounter textInputFocus questionIndex notes =
                 |> Ui.el
                     (Ui.heightMax 200
                         :: Ui.id (Dom.idToString (inputContainerId (NotesInput questionId)))
-                        :: Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 }
                         :: MessageInput.containerAttributes True
                     )
                 |> Ui.el []

@@ -619,7 +619,7 @@ editView htmlId height roundTopCorners isMobileKeyboard channelTextInputId place
         users
         channels
         |> Ui.html
-        |> Ui.el (Ui.height (Ui.px height) :: Ui.heightMax height :: bottomPadding charsLeft ++ containerAttributes roundTopCorners)
+        |> Ui.el (Ui.height (Ui.px height) :: Ui.heightMax height :: containerAttributes roundTopCorners)
         |> Ui.el
             [ Ui.paddingWith textareaPadding
             , Ui.inFront
@@ -670,7 +670,8 @@ textareaPadding =
 
 containerAttributes : Bool -> List (Ui.Attribute msg)
 containerAttributes roundTopCorners =
-    [ Ui.scrollable
+    [ Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 }
+    , Ui.scrollable
     , Ui.border 1
     , Ui.borderColor MyUi.border1
     , if roundTopCorners then
@@ -725,7 +726,7 @@ view htmlId roundTopCorners isMobileKeyboard channelTextInputId placeholderText 
         users
         channels
         |> Ui.html
-        |> Ui.el (Ui.heightMax 400 :: bottomPadding charsLeft ++ containerAttributes roundTopCorners)
+        |> Ui.el (Ui.heightMax 400 :: containerAttributes roundTopCorners)
         |> Ui.el
             [ Ui.paddingWith textareaPadding
             , Ui.inFront
@@ -769,28 +770,6 @@ view htmlId roundTopCorners isMobileKeyboard channelTextInputId placeholderText 
             ]
 
 
-{-| When the character counter is showing, the text area gets taller to make room for it under the
-last line of text.
--}
-bottomPadding : Int -> List (Ui.Attribute msg)
-bottomPadding charsLeft =
-    if charsLeft <= counterThreshold then
-        [ Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 + counterHeight }
-
-        -- Typing scrolls the caret into view, but only far enough to show the line it's on. Without
-        -- this that line would end up behind the counter once the text area is tall enough to scroll.
-        , MyUi.htmlStyle "scroll-padding-bottom" (String.fromInt (19 + counterHeight) ++ "px")
-        ]
-
-    else
-        [ Ui.paddingWith { left = 0, right = 0, top = 0, bottom = 19 } ]
-
-
-counterHeight : number
-counterHeight =
-    20
-
-
 characterCounter : Int -> Element msg
 characterCounter charsLeft =
     if charsLeft <= counterThreshold then
@@ -798,7 +777,7 @@ characterCounter charsLeft =
             [ Ui.alignBottom
             , Ui.alignLeft
             , Ui.width Ui.shrink
-            , Ui.paddingXY 6 2
+            , Ui.paddingXY 4 2
             , Ui.Font.color
                 (if charsLeft < 0 then
                     MyUi.errorColor
@@ -806,7 +785,10 @@ characterCounter charsLeft =
                  else
                     MyUi.font3
                 )
-            , Ui.move { x = textareaPadding.left + 2, y = -2, z = 0 }
+
+            -- Above the attachment and emoji buttons. Inside the text area it would either cover the
+            -- last line of text or need a row of its own, making the text area jump in height when it appears.
+            , Ui.move { x = 0, y = -44, z = 0 }
             ]
             (Ui.text (String.fromInt charsLeft ++ "/" ++ String.fromInt RichText.maxLength))
 

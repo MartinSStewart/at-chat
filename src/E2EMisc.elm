@@ -185,7 +185,7 @@ characterCounterTest config =
         E2EHelper.startTime
         config
         [ E2EHelper.connectTwoUsersAndJoinNewGuild
-            E2EHelper.desktopWindow
+            E2EHelper.tallDesktopWindow
             (\admin _ ->
                 [ E2EHelper.focusEvent admin 1000 (Just Pages.Guild.channelTextInputId) (Just { start = 0, end = 0 })
                 , admin.click 100 Pages.Guild.channelTextInputId
@@ -194,7 +194,7 @@ characterCounterTest config =
                 , admin.snapshotView 100 { name = "Character counter in the message input" }
 
                 -- Added in a chunk short enough not to count as a large paste, which would be attached as a file instead
-                , admin.input 100 Pages.Guild.channelTextInputId (longCounterText ++ String.repeat 800 " ")
+                , admin.input 100 Pages.Guild.channelTextInputId (longCounterText ++ String.left 800 longCounterText)
                 , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "-150/2000" ])
                 , admin.snapshotView 100 { name = "Character counter past the max message length" }
                 ]
@@ -222,13 +222,9 @@ characterCounterOnPhoneTest config =
         ]
 
 
-{-| 1350 characters, enough to show the counter. Snapshots don't keep the text area's scroll position,
-so a draft long enough to scroll would be drawn scrolled to the top with its text running under the
-counter. Trailing spaces count towards the length but don't take up any extra lines.
--}
 longCounterText : String
 longCounterText =
-    "The quick brown fox jumps over the lazy dog." ++ String.repeat 1306 " "
+    String.repeat 30 "The quick brown fox jumps over the lazy dog. "
 
 
 {-| Hovering a message shows a popup above each of its reactions naming who reacted.
