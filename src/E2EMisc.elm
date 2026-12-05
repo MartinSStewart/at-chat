@@ -4,6 +4,8 @@ module E2EMisc exposing
     , banMemberTest
     , channelMentionInThreadPreviewTest
     , channelSuggestionTest
+    , characterCounterOnPhoneTest
+    , characterCounterTest
     , codeBlockCopyButtonTest
     , codeBlockInputTest
     , colorPickerTest
@@ -168,6 +170,65 @@ largePasteBecomesAttachment config =
                 ]
             )
         ]
+
+
+{-| Once a draft gets close to the max message length a character counter shows in the bottom left
+of the text area. The snapshots are there to catch it being drawn underneath the attachment and
+emoji buttons, which sit just to the left of the text area.
+-}
+characterCounterTest :
+    T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> T.EndToEndTest ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+characterCounterTest config =
+    E2EHelper.startTest
+        "Character counter isn't covered by the message input buttons"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.desktopWindow
+            (\admin _ ->
+                [ E2EHelper.focusEvent admin 1000 (Just Pages.Guild.channelTextInputId) (Just { start = 0, end = 0 })
+                , admin.click 100 Pages.Guild.channelTextInputId
+                , admin.input 100 Pages.Guild.channelTextInputId longCounterText
+                , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "650/2000" ])
+                , admin.snapshotView 100 { name = "Character counter in the message input" }
+
+                -- Added in a chunk short enough not to count as a large paste, which would be attached as a file instead
+                , admin.input 100 Pages.Guild.channelTextInputId (longCounterText ++ String.repeat 800 " ")
+                , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "-150/2000" ])
+                , admin.snapshotView 100 { name = "Character counter past the max message length" }
+                ]
+            )
+        ]
+
+
+characterCounterOnPhoneTest :
+    T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> T.EndToEndTest ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+characterCounterOnPhoneTest config =
+    E2EHelper.startTest
+        "Character counter isn't covered by the message input buttons on a phone"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.iphone14Window
+            (\_ user ->
+                [ E2EHelper.setIphone14SafeAreaInsets user
+                , user.input 100 Pages.Guild.channelTextInputId longCounterText
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "650/2000" ])
+                , user.snapshotView 100 { name = "Character counter in the message input on a phone" }
+                ]
+            )
+        ]
+
+
+{-| 1350 characters, enough to show the counter. Snapshots don't keep the text area's scroll position,
+so a draft long enough to scroll would be drawn scrolled to the top with its text running under the
+counter. Trailing spaces count towards the length but don't take up any extra lines.
+-}
+longCounterText : String
+longCounterText =
+    "The quick brown fox jumps over the lazy dog." ++ String.repeat 1306 " "
 
 
 {-| Hovering a message shows a popup above each of its reactions naming who reacted.
