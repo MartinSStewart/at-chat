@@ -49,6 +49,7 @@ module BackendExtra exposing
     , loginEmailContent
     , loginEmailSubject
     , loginWithToken
+    , messagesToUpgrade
     , notifyAdmins
     , ownMessageIsReadBackend
     , requestedForToGuildOrDmId
@@ -2673,6 +2674,46 @@ dmChannelsThatNeedEncrypting session dmChannels =
         dmChannels
 
 
+{-| The next batch of a conversation's messages still encrypted with the X25519 only key.
+-}
+messagesToUpgrade : BackendDmChannel -> List ( ThreadRouteWithMessage, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) )
+messagesToUpgrade dmChannel =
+    let
+        data : ChannelDataToDecrypt
+        data =
+            channelDataToDecrypt dmChannel
+
+        isOld : EncryptedData a -> Bool
+        isOld content =
+            Encryption.keyVersion content == Encryption.X25519Only
+    in
+    (SeqDict.toList data.channel
+        |> List.filterMap
+            (\( messageId, content ) ->
+                if isOld content then
+                    Just ( NoThreadWithMessage messageId, content )
+
+                else
+                    Nothing
+            )
+    )
+        ++ (SeqDict.toList data.threads
+                |> List.concatMap
+                    (\( threadId, messages ) ->
+                        NonemptyDict.toList messages
+                            |> List.filterMap
+                                (\( messageId, content ) ->
+                                    if isOld content then
+                                        Just ( ViewThreadWithMessage threadId messageId, content )
+
+                                    else
+                                        Nothing
+                                )
+                    )
+           )
+        |> List.take 50
+
+
 channelDataToDecrypt : BackendDmChannel -> ChannelDataToDecrypt
 channelDataToDecrypt dmChannel =
     { channel = cipherTextMessages dmChannel.messages
@@ -3801,6 +3842,9 @@ toBackendLog toBackend =
                 Local_SetE2eeRisksAccepted _ ->
                     ToBackendLog_Local_SetE2eeRisksAccepted
 
+                Local_SetE2eeMlKem _ _ ->
+                    ToBackendLog_Local_SetE2eeMlKem
+
                 Local_AcceptE2ee _ _ _ ->
                     ToBackendLog_Local_AcceptE2ee
 
@@ -3863,6 +3907,12 @@ toBackendLog toBackend =
 
         ImportChannelRequest _ _ ->
             ToBackendLog_ImportChannelRequest
+
+        MessagesToUpgradeRequest _ ->
+            ToBackendLog_MessagesToUpgradeRequest
+
+        UpgradedEncryptedMessagesRequest _ _ ->
+            ToBackendLog_UpgradedEncryptedMessagesRequest
 
         SharePeerToPeerFileRequest _ _ ->
             ToBackendLog_SharePeerToPeerFileRequest

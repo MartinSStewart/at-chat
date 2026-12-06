@@ -1815,7 +1815,7 @@ pushNotification sessionId userId time title body icon navigateTo subscribeData 
                             Nothing
 
                         EncryptedBody _ bytes ->
-                            Encryption.toBase64 bytes |> Just
+                            Encryption.toBase64WithKeyVersion bytes |> Just
                 , sentBy =
                     case body of
                         UnencryptedBody _ ->

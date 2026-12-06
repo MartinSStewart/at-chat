@@ -23,6 +23,7 @@ import DmChannel
 import DmChannelId
 import Drawing
 import Duration exposing (Duration, Seconds)
+import E2eeKey
 import Editable
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Browser.Events
@@ -64,6 +65,7 @@ import MessageDropdown
 import MessageInput exposing (NameSoFar(..), TextInputFocus)
 import MessageMenu
 import MessageView
+import MlKem
 import MyUi exposing (Copied(..))
 import NonemptyDict exposing (NonemptyDict)
 import NonemptySet
@@ -98,7 +100,7 @@ import TextEditor
 import Toop exposing (T4(..))
 import Touch exposing (Drag(..), DragTarget(..), ScreenCoordinate, Touch)
 import TwoFactorAuthentication
-import Types exposing (ChannelDataToEncrypt, EmojiSelector(..), EncryptionRequests, FileDrag(..), FrontendModel, FrontendModel_(..), FrontendMsg, FrontendMsg_(..), ImportChannelStatus(..), InitialLoadRequest(..), LinkDiscordFailure(..), LoadStatus(..), LoadedFrontend, LoadingFrontend, LocalChange(..), LocalMsg(..), LoggedIn2, LoginData, LoginResult(..), LoginStatus(..), LoginType(..), MessageHover(..), MessageHoverMobileMode(..), PendingDecryptedManyMessages, PendingEncryptedFile, PendingEncryptedMessage, PublicGoMatch(..), RepliedToData(..), ServerChange(..), ToBackend(..), ToFrontend(..), UserOptionsModel)
+import Types exposing (ChannelDataToEncrypt, EmojiSelector(..), EncryptionRequests, FileDrag(..), FrontendModel, FrontendModel_(..), FrontendMsg, FrontendMsg_(..), ImportChannelStatus(..), InitialLoadRequest(..), LinkDiscordFailure(..), LoadStatus(..), LoadedFrontend, LoadingFrontend, LocalChange(..), LocalMsg(..), LoggedIn2, LoginData, LoginResult(..), LoginStatus(..), LoginType(..), MessageHover(..), MessageHoverMobileMode(..), PendingDecryptedManyMessages, PendingEncryptedFile, PendingEncryptedMessage, PendingHybridSecret, PublicGoMatch(..), RepliedToData(..), ServerChange(..), ToBackend(..), ToFrontend(..), UserOptionsModel)
 import Ui exposing (Element)
 import Ui.Anim
 import Ui.Font
@@ -3546,7 +3548,7 @@ updateLoaded msg model =
 
         PressedAddPrivateKeyToAccount ->
             case
-                X25519.privateKeyFromListInt
+                E2eeKey.fromRandomWords
                     (List.indexedMap
                         (\index value -> (index + 1) * Time.posixToMillis model.time + value)
                         model.startupData.randomSeed
@@ -3562,7 +3564,7 @@ updateLoaded msg model =
                         (\loggedIn ->
                             FrontendExtra.handleLocalChange
                                 model.time
-                                (Local_SetPublicKey (X25519.toPublicKey privateKey) EmptyPlaceholder |> Just)
+                                (Local_SetPublicKey (E2eeKey.publicKey privateKey) EmptyPlaceholder |> Just)
                                 { loggedIn | showNewPrivateKey = Just privateKey }
                                 Command.none
                         )
@@ -3570,7 +3572,7 @@ updateLoaded msg model =
                         -- second key cannot come out the same as the first.
                         { model
                             | startupData =
-                                { startupData | randomSeed = List.drop 8 startupData.randomSeed }
+                                { startupData | randomSeed = List.drop 16 startupData.randomSeed }
                         }
 
                 Nothing ->
@@ -3657,50 +3659,109 @@ updateLoaded msg model =
                 model
 
         TypedPrivateKey otherUserId text ->
+            let
+                trimmed : String
+                trimmed =
+                    String.trim text
+
+                -- A key from before ML-KEM was added gets an ML-KEM half from these words,
+                -- and they're dropped afterwards for the same reason as in
+                -- PressedAddPrivateKeyToAccount.
+                randomWords : List Int
+                randomWords =
+                    model.startupData.randomSeed
+
+                model2 : LoadedFrontend
+                model2 =
+                    case E2eeKey.parse trimmed of
+                        Ok (E2eeKey.LegacyKey _) ->
+                            let
+                                startupData : Ports.StartupData
+                                startupData =
+                                    model.startupData
+                            in
+                            { model | startupData = { startupData | randomSeed = List.drop 8 startupData.randomSeed } }
+
+                        Ok (E2eeKey.HybridKey _) ->
+                            model
+
+                        Err _ ->
+                            model
+            in
             FrontendExtra.updateLoggedIn
                 (\loggedIn ->
-                    let
-                        trimmed : String
-                        trimmed =
-                            String.trim text
-                    in
                     if String.endsWith "=" trimmed then
                         let
-                            result : Result String ( X25519.PublicKey, Command FrontendOnly ToBackend FrontendMsg_ )
-                            result =
-                                case User.privateKeyForAccount trimmed (Local.model loggedIn.localState).localUser.user of
-                                    Ok privateKey ->
-                                        case storeSharedSecret otherUserId privateKey loggedIn of
-                                            Ok command ->
-                                                Ok
-                                                    ( X25519.toPublicKey privateKey
-                                                    , (command :: storeRemainingSharedSecrets otherUserId privateKey loggedIn)
-                                                        |> Command.batch
-                                                    )
+                            local : LocalState
+                            local =
+                                Local.model loggedIn.localState
 
-                                            Err error ->
-                                                Err error
+                            result : Result String ( E2eeKey.PrivateKey, Bool )
+                            result =
+                                case User.privateKeyForAccount trimmed local.localUser.user of
+                                    Ok (E2eeKey.HybridKey privateKey) ->
+                                        Ok ( privateKey, False )
+
+                                    Ok (E2eeKey.LegacyKey x25519Key) ->
+                                        case
+                                            E2eeKey.addMlKem
+                                                (List.indexedMap
+                                                    (\index value -> (index + 1) * Time.posixToMillis model2.time + value)
+                                                    randomWords
+                                                )
+                                                x25519Key
+                                        of
+                                            Just privateKey ->
+                                                Ok ( privateKey, True )
+
+                                            Nothing ->
+                                                Err "Couldn't add post-quantum encryption to this key. Try reloading the page."
 
                                     Err error ->
                                         Err error
                         in
                         case result of
-                            Ok ( publicKey, command ) ->
-                                let
-                                    toEncrypt : List ( Id EncryptManyRequestId, OldMessagesToEncrypt )
-                                    toEncrypt =
-                                        conversationsToEncrypt
-                                            loggedIn.encryptionRequests.nextEncryptManyRequestId
-                                            (locallyLoadedMessagesToEncrypt (Local.model loggedIn.localState))
-                                in
-                                FrontendExtra.handleLocalChange
-                                    model.time
-                                    (Local_SetPublicKey publicKey EmptyPlaceholder |> Just)
-                                    (FrontendExtra.mapEncryptionRequests
-                                        (rememberEncryptManyRequests toEncrypt)
-                                        { loggedIn | e2eeError = Nothing, e2eePrivateKeyText = "" }
-                                    )
-                                    (command :: List.map encryptConversation toEncrypt |> Command.batch)
+                            Ok ( privateKey, isUpgrade ) ->
+                                case keysFromPrivateKey model2.time otherUserId privateKey loggedIn of
+                                    Ok keys ->
+                                        let
+                                            toEncrypt : List ( Id EncryptManyRequestId, OldMessagesToEncrypt )
+                                            toEncrypt =
+                                                conversationsToEncrypt
+                                                    loggedIn.encryptionRequests.nextEncryptManyRequestId
+                                                    (locallyLoadedMessagesToEncrypt local)
+
+                                            loggedIn2 : LoggedIn2
+                                            loggedIn2 =
+                                                FrontendExtra.mapEncryptionRequests
+                                                    (rememberEncryptManyRequests toEncrypt)
+                                                    { loggedIn
+                                                        | e2eeError = Nothing
+                                                        , e2eePrivateKeyText = ""
+                                                        , showNewPrivateKey =
+                                                            if isUpgrade then
+                                                                Just privateKey
+
+                                                            else
+                                                                loggedIn.showNewPrivateKey
+                                                        , pendingHybridSecrets =
+                                                            SeqDict.union keys.newExchanges loggedIn.pendingHybridSecrets
+                                                    }
+                                        in
+                                        -- The new ML-KEM exchanges go to the server once it has
+                                        -- this public key, which matters for a key that's only
+                                        -- just had its ML-KEM half added (see afterChangeConfirmed).
+                                        FrontendExtra.handleLocalChange
+                                            model2.time
+                                            (Local_SetPublicKey (E2eeKey.publicKey privateKey) EmptyPlaceholder |> Just)
+                                            loggedIn2
+                                            (keys.commands
+                                                ++ List.map encryptConversation toEncrypt
+                                                |> Command.batch
+                                            )
+
+                                    Err error ->
+                                        ( { loggedIn | e2eeError = Just error, e2eePrivateKeyText = text }, Command.none )
 
                             Err error ->
                                 ( { loggedIn | e2eeError = Just error, e2eePrivateKeyText = text }, Command.none )
@@ -3708,19 +3769,19 @@ updateLoaded msg model =
                     else
                         ( { loggedIn | e2eeError = Nothing, e2eePrivateKeyText = text }, Command.none )
                 )
-                model
+                model2
 
         EncryptionFromJs result ->
             FrontendExtra.updateLoggedIn
                 (\loggedIn ->
                     case result of
-                        Ok (Encryption.FromJs_SharedSecretStored otherUserId) ->
+                        Ok (Encryption.FromJs_SharedSecretStored otherUserId keyVersion) ->
                             let
                                 loggedIn2 : LoggedIn2
                                 loggedIn2 =
                                     { loggedIn
                                         | e2eeKeysOnThisDevice =
-                                            SeqSet.insert otherUserId loggedIn.e2eeKeysOnThisDevice
+                                            Encryption.insertKey keyVersion otherUserId loggedIn.e2eeKeysOnThisDevice
                                     }
 
                                 local : LocalState
@@ -3737,6 +3798,7 @@ updateLoaded msg model =
                                     case SeqDict.get otherUserId local.dmChannels of
                                         Just dmChannel ->
                                             FrontendExtra.encryptedMessagesIn dmChannel
+                                                |> List.filter (\data -> Encryption.keyVersion data == keyVersion)
 
                                         Nothing ->
                                             []
@@ -3759,36 +3821,85 @@ updateLoaded msg model =
                                                 { otherUserId = otherUserId }
                                                 stillEncrypted
                                             )
-
-                                acceptE2ee : Bool
-                                acceptE2ee =
-                                    case SeqDict.get otherUserId local.dmChannels of
-                                        Just dmChannel ->
-                                            case dmChannel.e2ee of
-                                                DmChannel.E2eeRequestedBy ( requestedBy, _ ) ->
-                                                    requestedBy /= local.localUser.session.userId || otherUserId == local.localUser.session.userId
-
-                                                DmChannel.E2eeDeclinedBy _ ->
-                                                    False
-
-                                                DmChannel.E2eeDisabled _ ->
-                                                    False
-
-                                                DmChannel.E2eeEnabled _ ->
-                                                    False
-
-                                        Nothing ->
-                                            False
                             in
-                            if acceptE2ee then
-                                FrontendExtra.handleLocalChange
-                                    model.time
-                                    (Local_AcceptE2ee { otherUserId = otherUserId } model.time EmptyPlaceholder |> Just)
-                                    loggedIn3
-                                    decryptCmd
+                            case keyVersion of
+                                Encryption.X25519Only ->
+                                    let
+                                        acceptE2ee : Bool
+                                        acceptE2ee =
+                                            case SeqDict.get otherUserId local.dmChannels of
+                                                Just dmChannel ->
+                                                    case dmChannel.e2ee of
+                                                        DmChannel.E2eeRequestedBy ( requestedBy, _ ) ->
+                                                            requestedBy /= local.localUser.session.userId || otherUserId == local.localUser.session.userId
 
-                            else
-                                ( loggedIn3, decryptCmd )
+                                                        DmChannel.E2eeDeclinedBy _ ->
+                                                            False
+
+                                                        DmChannel.E2eeDisabled _ ->
+                                                            False
+
+                                                        DmChannel.E2eeEnabled _ ->
+                                                            False
+
+                                                Nothing ->
+                                                    False
+                                    in
+                                    if acceptE2ee then
+                                        FrontendExtra.handleLocalChange
+                                            model.time
+                                            (Local_AcceptE2ee { otherUserId = otherUserId } model.time EmptyPlaceholder |> Just)
+                                            loggedIn3
+                                            decryptCmd
+
+                                    else
+                                        ( loggedIn3, decryptCmd )
+
+                                Encryption.X25519AndMlKem ->
+                                    ( loggedIn3
+                                    , Command.batch
+                                        [ decryptCmd
+                                        , Lamdera.sendToBackend (MessagesToUpgradeRequest { otherUserId = otherUserId })
+                                        ]
+                                    )
+
+                        Ok (Encryption.FromJs_MessagesUpgraded requestId results) ->
+                            case SeqDict.get requestId loggedIn.encryptionRequests.pendingUpgrades of
+                                Just pending ->
+                                    let
+                                        upgraded : List ( ThreadRouteWithMessage, BytesHash, Encryption.EncryptedData (MessageContent (Id UserId) (Id ChannelId)) )
+                                        upgraded =
+                                            List.map2 Tuple.pair pending.messages results
+                                                |> List.filterMap
+                                                    (\( ( threadRoute, oldHash ), upgradeResult ) ->
+                                                        case upgradeResult of
+                                                            Ok content ->
+                                                                Just ( threadRoute, oldHash, content )
+
+                                                            Err () ->
+                                                                Nothing
+                                                    )
+
+                                        loggedIn2 : LoggedIn2
+                                        loggedIn2 =
+                                            FrontendExtra.mapEncryptionRequests (forgetUpgradeRequest requestId) loggedIn
+                                    in
+                                    case upgraded of
+                                        [] ->
+                                            ( loggedIn2, Command.none )
+
+                                        _ ->
+                                            ( loggedIn2
+                                            , UpgradedEncryptedMessagesRequest pending.id upgraded |> Lamdera.sendToBackend
+                                            )
+
+                                Nothing ->
+                                    ( loggedIn, Command.none )
+
+                        Ok (Encryption.FromJs_MessagesUpgradeFailed requestId _) ->
+                            ( FrontendExtra.mapEncryptionRequests (forgetUpgradeRequest requestId) loggedIn
+                            , Command.none
+                            )
 
                         Ok (Encryption.FromJs_SharedSecretFailed _ error) ->
                             ( { loggedIn | e2eeError = Just error }, Command.none )
@@ -9241,357 +9352,382 @@ updateLoadedFromBackend msg model =
         LocalChangeResponse changeId localChange ->
             FrontendExtra.updateLoggedIn
                 (\loggedIn ->
-                    let
-                        userId : Id UserId
-                        userId =
-                            (Local.model loggedIn.localState).localUser.session.userId
+                    afterChangeConfirmed model.time
+                        localChange
+                        (let
+                            userId : Id UserId
+                            userId =
+                                (Local.model loggedIn.localState).localUser.session.userId
 
-                        change : LocalMsg
-                        change =
-                            LocalChange userId localChange
+                            change : LocalMsg
+                            change =
+                                LocalChange userId localChange
 
-                        localState : Local LocalMsg LocalState
-                        localState =
-                            Local.updateFromBackend FrontendExtra.changeUpdate (Just changeId) change loggedIn.localState
+                            localState : Local LocalMsg LocalState
+                            localState =
+                                Local.updateFromBackend FrontendExtra.changeUpdate (Just changeId) change loggedIn.localState
 
-                        local : LocalState
-                        local =
-                            Local.model localState
+                            local : LocalState
+                            local =
+                                Local.model localState
 
-                        loadedEncryptedMessages : Maybe LoadedEncryptedMessages
-                        loadedEncryptedMessages =
-                            encryptedMessagesJustLoaded localChange
+                            loadedEncryptedMessages : Maybe LoadedEncryptedMessages
+                            loadedEncryptedMessages =
+                                encryptedMessagesJustLoaded localChange
 
-                        oldMessagesToEncrypt : List ( Id EncryptManyRequestId, OldMessagesToEncrypt )
-                        oldMessagesToEncrypt =
-                            messagesNeedingEncryption
-                                loggedIn.encryptionRequests.nextEncryptManyRequestId
-                                localChange
+                            oldMessagesToEncrypt : List ( Id EncryptManyRequestId, OldMessagesToEncrypt )
+                            oldMessagesToEncrypt =
+                                messagesNeedingEncryption
+                                    loggedIn.encryptionRequests.nextEncryptManyRequestId
+                                    localChange
 
-                        oldMessagesToDecrypt : Maybe OldMessagesToDecrypt
-                        oldMessagesToDecrypt =
-                            messagesNeedingDecryption localChange
-                    in
-                    ( { loggedIn
-                        | localState = localState
-                        , encryptionRequests =
-                            rememberEncryptManyRequests
-                                oldMessagesToEncrypt
-                                (case ( loadedEncryptedMessages, oldMessagesToDecrypt ) of
-                                    ( Just loaded, _ ) ->
-                                        rememberDecryptManyRequest
-                                            { messageHashes = List.map Encryption.hash loaded.messages
-                                            , shiftScrollFrom = loaded.shiftScrollFrom
-                                            }
+                            oldMessagesToDecrypt : Maybe OldMessagesToDecrypt
+                            oldMessagesToDecrypt =
+                                messagesNeedingDecryption localChange
+                         in
+                         ( { loggedIn
+                            | localState = localState
+                            , encryptionRequests =
+                                rememberEncryptManyRequests
+                                    oldMessagesToEncrypt
+                                    (case ( loadedEncryptedMessages, oldMessagesToDecrypt ) of
+                                        ( Just loaded, _ ) ->
+                                            rememberDecryptManyRequest
+                                                { messageHashes = List.map Encryption.hash loaded.messages
+                                                , shiftScrollFrom = loaded.shiftScrollFrom
+                                                }
+                                                loggedIn.encryptionRequests
+
+                                        ( Nothing, Just conversation ) ->
+                                            rememberDecryptOldMessagesRequest
+                                                conversation
+                                                loggedIn.encryptionRequests
+
+                                        ( Nothing, Nothing ) ->
                                             loggedIn.encryptionRequests
+                                    )
+                            , pendingHybridSecrets =
+                                case localChange of
+                                    Local_SetE2eeMlKem id _ ->
+                                        SeqDict.remove id.otherUserId loggedIn.pendingHybridSecrets
 
-                                    ( Nothing, Just conversation ) ->
-                                        rememberDecryptOldMessagesRequest
-                                            conversation
-                                            loggedIn.encryptionRequests
+                                    _ ->
+                                        loggedIn.pendingHybridSecrets
+                            , games =
+                                case localChange of
+                                    -- The match has arrived, so there's finally something for the
+                                    -- view state that goes with it to be built from.
+                                    Local_Game guildOrDmId (Game.LoadMatch matchId (FilledInByBackend _)) ->
+                                        Game.routeRequest
+                                            model.time
+                                            local.localUser
+                                            guildOrDmId
+                                            matchId
+                                            (FrontendExtra.channelGames guildOrDmId local)
+                                            loggedIn.games
 
-                                    ( Nothing, Nothing ) ->
-                                        loggedIn.encryptionRequests
-                                )
-                        , games =
-                            case localChange of
-                                -- The match has arrived, so there's finally something for the
-                                -- view state that goes with it to be built from.
-                                Local_Game guildOrDmId (Game.LoadMatch matchId (FilledInByBackend _)) ->
-                                    Game.routeRequest
-                                        model.time
-                                        local.localUser
-                                        guildOrDmId
-                                        matchId
-                                        (FrontendExtra.channelGames guildOrDmId local)
+                                    _ ->
                                         loggedIn.games
+                           }
+                         , Command.batch
+                            [ List.map encryptConversation oldMessagesToEncrypt |> Command.batch
+                            , case localChange of
+                                Local_SetE2eeMlKem id exchange ->
+                                    case SeqDict.get id.otherUserId loggedIn.pendingHybridSecrets of
+                                        Just pending ->
+                                            if pending.exchange == exchange then
+                                                Encryption.storeSharedSecret id.otherUserId Encryption.X25519AndMlKem pending.secret
+
+                                            else
+                                                Command.none
+
+                                        Nothing ->
+                                            Command.none
 
                                 _ ->
-                                    loggedIn.games
-                      }
-                    , Command.batch
-                        [ List.map encryptConversation oldMessagesToEncrypt |> Command.batch
-                        , case loadedEncryptedMessages of
-                            Just loaded ->
-                                Encryption.decryptManyMessages
-                                    loggedIn.encryptionRequests.nextDecryptManyRequestId
-                                    loaded.id
-                                    loaded.messages
+                                    Command.none
+                            , case loadedEncryptedMessages of
+                                Just loaded ->
+                                    Encryption.decryptManyMessages
+                                        loggedIn.encryptionRequests.nextDecryptManyRequestId
+                                        loaded.id
+                                        loaded.messages
 
-                            Nothing ->
-                                Command.none
-                        , case oldMessagesToDecrypt of
-                            Just conversation ->
-                                decryptConversation
-                                    loggedIn.encryptionRequests.nextDecryptManyRequestId
-                                    conversation
+                                Nothing ->
+                                    Command.none
+                            , case oldMessagesToDecrypt of
+                                Just conversation ->
+                                    decryptConversation
+                                        loggedIn.encryptionRequests.nextDecryptManyRequestId
+                                        conversation
 
-                            Nothing ->
-                                Command.none
-                        , case localChange of
-                            Local_Game guildOrDmId game ->
-                                case game of
-                                    Game.CreatePublicLink _ _ ->
-                                        Command.none
+                                Nothing ->
+                                    Command.none
+                            , case localChange of
+                                Local_Game guildOrDmId game ->
+                                    case game of
+                                        Game.CreatePublicLink _ _ ->
+                                            Command.none
 
-                                    Game.LoadMatch matchId (FilledInByBackend _) ->
-                                        case FrontendExtra.currentGamesTab local model.route of
-                                            Just gamesTab ->
-                                                if gamesTab.guildOrDmId == guildOrDmId && gamesTab.maybeMatchId == Just matchId then
-                                                    Scroll.toBottomOfChannelIfAtBottom
-                                                        WordSpellingGame.pastWordsContainerId
-                                                        SetScrollToBottom
-                                                        ScrolledToBottom
+                                        Game.LoadMatch matchId (FilledInByBackend _) ->
+                                            case FrontendExtra.currentGamesTab local model.route of
+                                                Just gamesTab ->
+                                                    if gamesTab.guildOrDmId == guildOrDmId && gamesTab.maybeMatchId == Just matchId then
+                                                        Scroll.toBottomOfChannelIfAtBottom
+                                                            WordSpellingGame.pastWordsContainerId
+                                                            SetScrollToBottom
+                                                            ScrolledToBottom
 
-                                                else
+                                                    else
+                                                        Command.none
+
+                                                Nothing ->
                                                     Command.none
 
-                                            Nothing ->
-                                                Command.none
+                                        Game.LoadMatch _ EmptyPlaceholder ->
+                                            Command.none
 
-                                    Game.LoadMatch _ EmptyPlaceholder ->
-                                        Command.none
+                                        Game.LocalChange_Go _ _ ->
+                                            Command.none
 
-                                    Game.LocalChange_Go _ _ ->
-                                        Command.none
+                                        Game.LocalChange_WordSpellingGame _ _ ->
+                                            Command.none
 
-                                    Game.LocalChange_WordSpellingGame _ _ ->
-                                        Command.none
+                                        Game.LocalChange_SheepGame _ _ ->
+                                            Command.none
 
-                                    Game.LocalChange_SheepGame _ _ ->
-                                        Command.none
+                                Local_VoiceChatChange callChange ->
+                                    case callChange of
+                                        Call.Local_Leave _ ->
+                                            Command.none
 
-                            Local_VoiceChatChange callChange ->
-                                case callChange of
-                                    Call.Local_Leave _ ->
-                                        Command.none
+                                        Call.Local_SetRemoteCallData _ ->
+                                            Command.none
 
-                                    Call.Local_SetRemoteCallData _ ->
-                                        Command.none
+                                        Call.Local_RequestRecording ->
+                                            Command.none
 
-                                    Call.Local_RequestRecording ->
-                                        Command.none
+                                        Call.Local_AnswerRecording _ ->
+                                            Command.none
 
-                                    Call.Local_AnswerRecording _ ->
-                                        Command.none
+                                        Call.Local_CancelRecording ->
+                                            Command.none
 
-                                    Call.Local_CancelRecording ->
-                                        Command.none
+                                Local_TextEditor TextEditor.Local_Undo ->
+                                    case SeqDict.get local.localUser.session.userId local.textEditor.cursorPosition of
+                                        Just range ->
+                                            Ports.setCursorPosition TextEditor.inputId range
 
-                            Local_TextEditor TextEditor.Local_Undo ->
-                                case SeqDict.get local.localUser.session.userId local.textEditor.cursorPosition of
-                                    Just range ->
-                                        Ports.setCursorPosition TextEditor.inputId range
+                                        Nothing ->
+                                            Command.none
 
-                                    Nothing ->
-                                        Command.none
-
-                            Local_NewGuild _ _ (FilledInByBackend guildId) ->
-                                case SeqDict.get guildId local.guilds of
-                                    Just guild ->
-                                        FrontendExtra.routeReplace
-                                            model
-                                            (GuildRoute
-                                                guildId
-                                                (ChannelRoute
-                                                    (LocalState.announcementChannel guild)
-                                                    (NoThreadWithFriends Nothing HideChannelSettings)
+                                Local_NewGuild _ _ (FilledInByBackend guildId) ->
+                                    case SeqDict.get guildId local.guilds of
+                                        Just guild ->
+                                            FrontendExtra.routeReplace
+                                                model
+                                                (GuildRoute
+                                                    guildId
+                                                    (ChannelRoute
+                                                        (LocalState.announcementChannel guild)
+                                                        (NoThreadWithFriends Nothing HideChannelSettings)
+                                                        Nothing
+                                                    )
+                                                    ChannelsHiddenOnMobile
                                                     Nothing
                                                 )
-                                                ChannelsHiddenOnMobile
-                                                Nothing
-                                            )
 
-                                    Nothing ->
+                                        Nothing ->
+                                            Command.none
+
+                                Local_CurrentlyViewing _ viewing ->
+                                    case viewing of
+                                        ViewChannel data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( GuildOrDmId (GuildOrDmId_Guild { guildId, channelId }), NoThread ) ->
+                                                    if data.id.guildId == guildId && data.id.channelId == channelId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewDm data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( GuildOrDmId (GuildOrDmId_Dm { otherUserId }), NoThread ) ->
+                                                    if data.id.otherUserId == otherUserId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewChannelThread data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( GuildOrDmId (GuildOrDmId_Guild { guildId, channelId }), ViewThread threadIdRoute ) ->
+                                                    if data.id.guildId == guildId && data.id.channelId == channelId && data.id.threadId == threadIdRoute then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewDmThread data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( GuildOrDmId (GuildOrDmId_Dm { otherUserId }), ViewThread threadIdRoute ) ->
+                                                    if data.id.otherUserId == otherUserId && data.id.threadId == threadIdRoute then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        StopViewingChannel ->
+                                            Command.none
+
+                                        ViewDiscordChannel data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId, guildId, channelId }), NoThread ) ->
+                                                    if data.id.currentUserId == currentUserId && data.id.guildId == guildId && data.id.channelId == channelId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewDiscordChannelThread data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId, guildId, channelId }), ViewThread threadIdRoute ) ->
+                                                    if data.id.currentUserId == currentUserId && data.id.guildId == guildId && data.id.channelId == channelId && data.id.threadId == threadIdRoute then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewDiscordDm data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Dm dmRoute), NoThread ) ->
+                                                    if data.id.channelId == dmRoute.channelId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewSlackChannel data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( SlackGuildOrDmId (SlackGuildOrDmId_Workspace routeId), NoThread ) ->
+                                                    if data.id == routeId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewSlackDm data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( SlackGuildOrDmId (SlackGuildOrDmId_Dm routeId), NoThread ) ->
+                                                    if data.id == routeId then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewSlackChannelThread data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( SlackGuildOrDmId (SlackGuildOrDmId_Workspace routeId), ViewThread threadIdRoute ) ->
+                                                    if data.id == routeId && data.threadId == threadIdRoute then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewSlackDmThread data _ ->
+                                            case Route.toGuildOrDmId userId model.route of
+                                                Just ( SlackGuildOrDmId (SlackGuildOrDmId_Dm routeId), ViewThread threadIdRoute ) ->
+                                                    if data.id == routeId && data.threadId == threadIdRoute then
+                                                        Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+
+                                                    else
+                                                        Command.none
+
+                                                _ ->
+                                                    Command.none
+
+                                        ViewOverview _ ->
+                                            Command.none
+
+                                Local_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded.messages then
                                         Command.none
 
-                            Local_CurrentlyViewing _ viewing ->
-                                case viewing of
-                                    ViewChannel data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( GuildOrDmId (GuildOrDmId_Guild { guildId, channelId }), NoThread ) ->
-                                                if data.id.guildId == guildId && data.id.channelId == channelId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+                                    else
+                                        pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
 
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewDm data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( GuildOrDmId (GuildOrDmId_Dm { otherUserId }), NoThread ) ->
-                                                if data.id.otherUserId == otherUserId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewChannelThread data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( GuildOrDmId (GuildOrDmId_Guild { guildId, channelId }), ViewThread threadIdRoute ) ->
-                                                if data.id.guildId == guildId && data.id.channelId == channelId && data.id.threadId == threadIdRoute then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewDmThread data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( GuildOrDmId (GuildOrDmId_Dm { otherUserId }), ViewThread threadIdRoute ) ->
-                                                if data.id.otherUserId == otherUserId && data.id.threadId == threadIdRoute then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    StopViewingChannel ->
+                                Local_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded then
                                         Command.none
 
-                                    ViewDiscordChannel data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId, guildId, channelId }), NoThread ) ->
-                                                if data.id.currentUserId == currentUserId && data.id.guildId == guildId && data.id.channelId == channelId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
+                                    else
+                                        pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
 
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewDiscordChannelThread data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId, guildId, channelId }), ViewThread threadIdRoute ) ->
-                                                if data.id.currentUserId == currentUserId && data.id.guildId == guildId && data.id.channelId == channelId && data.id.threadId == threadIdRoute then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewDiscordDm data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( DiscordGuildOrDmId (DiscordGuildOrDmId_Dm dmRoute), NoThread ) ->
-                                                if data.id.channelId == dmRoute.channelId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewSlackChannel data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( SlackGuildOrDmId (SlackGuildOrDmId_Workspace routeId), NoThread ) ->
-                                                if data.id == routeId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewSlackDm data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( SlackGuildOrDmId (SlackGuildOrDmId_Dm routeId), NoThread ) ->
-                                                if data.id == routeId then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewSlackChannelThread data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( SlackGuildOrDmId (SlackGuildOrDmId_Workspace routeId), ViewThread threadIdRoute ) ->
-                                                if data.id == routeId && data.threadId == threadIdRoute then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewSlackDmThread data _ ->
-                                        case Route.toGuildOrDmId userId model.route of
-                                            Just ( SlackGuildOrDmId (SlackGuildOrDmId_Dm routeId), ViewThread threadIdRoute ) ->
-                                                if data.id == routeId && data.threadId == threadIdRoute then
-                                                    Scroll.toBottomOfChannelIfAtBottom Pages.Guild.conversationContainerId SetScrollToBottom loggedIn.channelScrollPosition
-
-                                                else
-                                                    Command.none
-
-                                            _ ->
-                                                Command.none
-
-                                    ViewOverview _ ->
+                                Local_Discord_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded then
                                         Command.none
 
-                            Local_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded.messages then
+                                    else
+                                        pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
+
+                                Local_Discord_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded then
+                                        Command.none
+
+                                    else
+                                        pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
+
+                                Local_Slack_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded then
+                                        Command.none
+
+                                    else
+                                        pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
+
+                                Local_Slack_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
+                                    if SeqDict.isEmpty messagesLoaded then
+                                        Command.none
+
+                                    else
+                                        pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
+
+                                _ ->
                                     Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            Local_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded then
-                                    Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            Local_Discord_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded then
-                                    Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            Local_Discord_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded then
-                                    Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            Local_Slack_LoadChannelMessages _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded then
-                                    Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.channelMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            Local_Slack_LoadThreadMessages _ _ pageRequest (FilledInByBackend messagesLoaded) ->
-                                if SeqDict.isEmpty messagesLoaded then
-                                    Command.none
-
-                                else
-                                    pageLoadedScroll Pages.Guild.threadMessageHtmlId pageRequest loggedIn.channelScrollPosition
-
-                            _ ->
-                                Command.none
-                        , GuildColumn.unreadNotificationCount local |> Ports.setAppBadge
-                        ]
-                    )
+                            , GuildColumn.unreadNotificationCount local |> Ports.setAppBadge
+                            ]
+                         )
+                        )
                 )
                 model
 
@@ -10016,6 +10152,9 @@ updateLoadedFromBackend msg model =
                 )
                 model
 
+        MessagesToUpgradeResponse id messages ->
+            FrontendExtra.updateLoggedIn (startUpgradingMessages id messages) model
+
         AiChatToFrontend aiChatToFrontend ->
             let
                 ( newAiChatModel, cmd ) =
@@ -10109,7 +10248,7 @@ updateLoadedFromBackend msg model =
                                         model.startupData
                                         local.localUser.decryptedMessages
                                         local.localUser.peerToPeer
-                                        (FrontendExtra.encryptedBacklog (SeqSet.fromList model.startupData.e2eeKeys) loginData.dmChannels)
+                                        (FrontendExtra.encryptedBacklog loggedIn.e2eeKeysOnThisDevice loginData.dmChannels)
                                         model.emojiData
                                         loginData
                                         |> Local.init
@@ -10939,37 +11078,6 @@ handleGameOutMsgs outMsgs model =
         outMsgs
 
 
-storeRemainingSharedSecrets :
-    Id UserId
-    -> X25519.PrivateKey
-    -> LoggedIn2
-    -> List (Command FrontendOnly ToBackend FrontendMsg_)
-storeRemainingSharedSecrets alreadyHandled privateKey loggedIn =
-    SeqDict.toList (Local.model loggedIn.localState).dmChannels
-        |> List.filterMap
-            (\( otherUserId, dmChannel ) ->
-                case dmChannel.e2ee of
-                    DmChannel.E2eeEnabled _ ->
-                        if
-                            (otherUserId == alreadyHandled)
-                                || SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice
-                        then
-                            Nothing
-
-                        else
-                            storeSharedSecret otherUserId privateKey loggedIn |> Result.toMaybe
-
-                    DmChannel.E2eeRequestedBy _ ->
-                        Nothing
-
-                    DmChannel.E2eeDeclinedBy _ ->
-                        Nothing
-
-                    DmChannel.E2eeDisabled _ ->
-                        Nothing
-            )
-
-
 rememberDecryptManyRequest : PendingDecryptedManyMessages -> EncryptionRequests -> EncryptionRequests
 rememberDecryptManyRequest pending requests =
     { requests
@@ -11413,6 +11521,51 @@ plainTextLoaded messages =
         |> SeqDict.fromList
 
 
+forgetUpgradeRequest : Id Encryption.UpgradeRequestId -> EncryptionRequests -> EncryptionRequests
+forgetUpgradeRequest requestId requests =
+    { requests | pendingUpgrades = SeqDict.remove requestId requests.pendingUpgrades }
+
+
+{-| The server hands out a conversation's messages that are still on the X25519 only key a
+batch at a time, and an empty batch means there's nothing left to move.
+-}
+startUpgradingMessages :
+    Viewing_DmId
+    -> List ( ThreadRouteWithMessage, Encryption.EncryptedData (MessageContent (Id UserId) (Id ChannelId)) )
+    -> LoggedIn2
+    -> ( LoggedIn2, Command FrontendOnly ToBackend FrontendMsg_ )
+startUpgradingMessages id messages loggedIn =
+    case messages of
+        [] ->
+            ( loggedIn, Command.none )
+
+        _ ->
+            ( FrontendExtra.mapEncryptionRequests
+                (\requests ->
+                    { requests
+                        | nextUpgradeRequestId = Id.increment requests.nextUpgradeRequestId
+                        , pendingUpgrades =
+                            SeqDict.insert
+                                requests.nextUpgradeRequestId
+                                { id = id
+                                , messages =
+                                    List.map (\( threadRoute, content ) -> ( threadRoute, Encryption.hash content )) messages
+                                }
+                                requests.pendingUpgrades
+                    }
+                )
+                loggedIn
+            , Encryption.upgradeMessages
+                loggedIn.encryptionRequests.nextUpgradeRequestId
+                id
+                (List.map Tuple.second messages)
+            )
+
+
+{-| Always with the X25519 only key, since that one is stored first and so is sure to be on
+this device by now. The conversation's history is moved onto the hybrid key afterwards along
+with everything else.
+-}
 encryptConversation :
     ( Id EncryptManyRequestId, OldMessagesToEncrypt )
     -> Command FrontendOnly ToBackend FrontendMsg_
@@ -11420,6 +11573,7 @@ encryptConversation ( requestId, conversation ) =
     Encryption.encryptManyMessages
         requestId
         conversation.id
+        Encryption.X25519Only
         Message.contentAndEmbedsCodec
         (List.map Tuple.second conversation.messages)
 
@@ -11533,24 +11687,344 @@ encryptedMessagesInConversation id shiftScrollFrom messagesLoaded =
             Just { id = id, messages = messages, shiftScrollFrom = shiftScrollFrom }
 
 
-storeSharedSecret : Id UserId -> X25519.PrivateKey -> LoggedIn2 -> Result String (Command FrontendOnly ToBackend FrontendMsg_)
-storeSharedSecret otherUserId privateKey loggedIn =
+{-| What a private key that's just been typed in puts on this device: the X25519 only key
+for every encrypted conversation that's missing one (`typedFor` always gets one, which is
+the conversation the key was typed into), and the hybrid key for ones that have their
+ML-KEM exchange. Conversations without an exchange get one made here if the other person
+has an ML-KEM key, including the one about to be accepted, but its secret is only stored
+once the server takes the exchange.
+
+The error is for `typedFor` alone; other conversations that can't be keyed are skipped.
+
+-}
+keysFromPrivateKey :
+    Time.Posix
+    -> Id UserId
+    -> E2eeKey.PrivateKey
+    -> LoggedIn2
+    -> Result String { commands : List (Command FrontendOnly ToBackend FrontendMsg_), newExchanges : SeqDict (Id UserId) PendingHybridSecret }
+keysFromPrivateKey time typedFor privateKey loggedIn =
+    let
+        local : LocalState
+        local =
+            Local.model loggedIn.localState
+
+        others : List ( Id UserId, DmChannel.E2eeStatus )
+        others =
+            SeqDict.toList local.dmChannels
+                |> List.filterMap
+                    (\( otherUserId, dmChannel ) ->
+                        case dmChannel.e2ee of
+                            DmChannel.E2eeEnabled data ->
+                                if otherUserId == typedFor then
+                                    Nothing
+
+                                else
+                                    case data.mlKem of
+                                        Just _ ->
+                                            if DmChannel.hasCurrentKey otherUserId loggedIn.e2eeKeysOnThisDevice data then
+                                                Nothing
+
+                                            else
+                                                Just ( otherUserId, dmChannel.e2ee )
+
+                                        Nothing ->
+                                            Just ( otherUserId, dmChannel.e2ee )
+
+                            DmChannel.E2eeRequestedBy _ ->
+                                Nothing
+
+                            DmChannel.E2eeDeclinedBy _ ->
+                                Nothing
+
+                            DmChannel.E2eeDisabled _ ->
+                                Nothing
+                    )
+
+        typedForStatus : DmChannel.E2eeStatus
+        typedForStatus =
+            case SeqDict.get typedFor local.dmChannels of
+                Just dmChannel ->
+                    dmChannel.e2ee
+
+                Nothing ->
+                    DmChannel.E2eeDisabled Nothing
+    in
+    case conversationKeys time privateKey local typedFor typedForStatus of
+        Ok typedForKeys ->
+            List.foldl
+                (\( otherUserId, e2ee ) acc ->
+                    case conversationKeys time privateKey local otherUserId e2ee of
+                        Ok keys ->
+                            { commands = keys.commands ++ acc.commands
+                            , newExchanges =
+                                case keys.newExchange of
+                                    Just pending ->
+                                        SeqDict.insert otherUserId pending acc.newExchanges
+
+                                    Nothing ->
+                                        acc.newExchanges
+                            }
+
+                        Err _ ->
+                            acc
+                )
+                { commands = typedForKeys.commands
+                , newExchanges =
+                    case typedForKeys.newExchange of
+                        Just pending ->
+                            SeqDict.singleton typedFor pending
+
+                        Nothing ->
+                            SeqDict.empty
+                }
+                others
+                |> Ok
+
+        Err error ->
+            Err error
+
+
+conversationKeys :
+    Time.Posix
+    -> E2eeKey.PrivateKey
+    -> LocalState
+    -> Id UserId
+    -> DmChannel.E2eeStatus
+    -> Result String { commands : List (Command FrontendOnly ToBackend FrontendMsg_), newExchange : Maybe PendingHybridSecret }
+conversationKeys time privateKey local otherUserId e2ee =
+    case User.getUser otherUserId local.localUser |> Maybe.andThen .publicKey of
+        Nothing ->
+            Err "The other person hasn't created a private key yet"
+
+        Just theirPublicKey ->
+            case X25519.sharedSecret (E2eeKey.x25519 privateKey) (E2eeKey.x25519PublicKey theirPublicKey) of
+                Nothing ->
+                    Err "The other person's public key is not usable"
+
+                Just x25519Secret ->
+                    let
+                        x25519Only : Command FrontendOnly ToBackend FrontendMsg_
+                        x25519Only =
+                            Encryption.storeSharedSecret
+                                otherUserId
+                                Encryption.X25519Only
+                                (X25519.sharedSecretToBytes x25519Secret)
+
+                        newExchange : Maybe PendingHybridSecret
+                        newExchange =
+                            case E2eeKey.mlKemPublicKey theirPublicKey of
+                                Just theirMlKemKey ->
+                                    newMlKemExchange time local.localUser.session.userId otherUserId theirMlKemKey x25519Secret privateKey
+
+                                Nothing ->
+                                    Nothing
+                    in
+                    case e2ee of
+                        DmChannel.E2eeEnabled data ->
+                            case data.mlKem of
+                                Just exchange ->
+                                    case hybridSecret local.localUser.session.userId otherUserId theirPublicKey x25519Secret exchange privateKey of
+                                        Just secret ->
+                                            Ok
+                                                { commands =
+                                                    [ x25519Only
+                                                    , Encryption.storeSharedSecret otherUserId Encryption.X25519AndMlKem secret
+                                                    ]
+                                                , newExchange = Nothing
+                                                }
+
+                                        Nothing ->
+                                            Err "This conversation's post-quantum key doesn't match your private key"
+
+                                Nothing ->
+                                    Ok { commands = [ x25519Only ], newExchange = newExchange }
+
+                        DmChannel.E2eeRequestedBy _ ->
+                            Ok { commands = [ x25519Only ], newExchange = newExchange }
+
+                        DmChannel.E2eeDeclinedBy _ ->
+                            Ok { commands = [ x25519Only ], newExchange = Nothing }
+
+                        DmChannel.E2eeDisabled _ ->
+                            Ok { commands = [ x25519Only ], newExchange = Nothing }
+
+
+newMlKemExchange :
+    Time.Posix
+    -> Id UserId
+    -> Id UserId
+    -> MlKem.EncapsulationKey
+    -> X25519.SharedSecret
+    -> E2eeKey.PrivateKey
+    -> Maybe PendingHybridSecret
+newMlKemExchange time userId otherUserId theirMlKemKey x25519Secret privateKey =
+    case
+        E2eeKey.encapsulate
+            { encapsulatedBy = Id.toInt userId
+            , encapsulatedFor = Id.toInt otherUserId
+            , encapsulatedAt = Time.posixToMillis time
+            }
+            theirMlKemKey
+            privateKey
+    of
+        Just ( mlKemSecret, ciphertext ) ->
+            Just
+                { exchange = { ciphertext = ciphertext, encapsulatedBy = userId, encapsulatedAt = time }
+                , secret = E2eeKey.hybridDmSecret x25519Secret mlKemSecret ciphertext
+                }
+
+        Nothing ->
+            Nothing
+
+
+{-| The hybrid secret for a conversation that already has its ML-KEM exchange. Whoever
+encapsulated works their half out again the same way they did the first time, and the
+other side decapsulates.
+-}
+hybridSecret :
+    Id UserId
+    -> Id UserId
+    -> E2eeKey.PublicKey
+    -> X25519.SharedSecret
+    -> DmChannel.MlKemExchange
+    -> E2eeKey.PrivateKey
+    -> Maybe Bytes
+hybridSecret userId otherUserId theirPublicKey x25519Secret exchange privateKey =
+    if exchange.encapsulatedBy == userId then
+        case E2eeKey.mlKemPublicKey theirPublicKey of
+            Just theirMlKemKey ->
+                case
+                    E2eeKey.encapsulate
+                        { encapsulatedBy = Id.toInt userId
+                        , encapsulatedFor = Id.toInt otherUserId
+                        , encapsulatedAt = Time.posixToMillis exchange.encapsulatedAt
+                        }
+                        theirMlKemKey
+                        privateKey
+                of
+                    Just ( mlKemSecret, ciphertext ) ->
+                        if ciphertext == exchange.ciphertext then
+                            Just (E2eeKey.hybridDmSecret x25519Secret mlKemSecret ciphertext)
+
+                        else
+                            Nothing
+
+                    Nothing ->
+                        Nothing
+
+            Nothing ->
+                Nothing
+
+    else
+        MlKem.decapsulate (E2eeKey.decapsulationKey privateKey) exchange.ciphertext
+            |> (\mlKemSecret -> E2eeKey.hybridDmSecret x25519Secret mlKemSecret exchange.ciphertext)
+            |> Just
+
+
+{-| An ML-KEM exchange made when the private key was typed in goes to the server once the
+server has the public key it was made with and the conversation has been accepted, since
+before that it would be refused. Which order requests reach the server in isn't something
+to rely on, so it waits for the answers rather than sending everything together.
+
+Messages encrypted after the fact go on the X25519 only key (see `encryptConversation`), so
+once the server has them they're moved onto the hybrid key if this device already has it.
+
+-}
+afterChangeConfirmed :
+    Time.Posix
+    -> LocalChange
+    -> ( LoggedIn2, Command FrontendOnly ToBackend FrontendMsg_ )
+    -> ( LoggedIn2, Command FrontendOnly ToBackend FrontendMsg_ )
+afterChangeConfirmed time localChange ( loggedIn, cmd ) =
+    case localChange of
+        Local_SetPublicKey _ _ ->
+            sendExchangesForEncryptedDms time loggedIn cmd
+
+        Local_AcceptE2ee _ _ _ ->
+            sendExchangesForEncryptedDms time loggedIn cmd
+
+        Local_EncryptOldMessages id _ ->
+            if
+                List.member
+                    id
+                    (FrontendExtra.conversationsToUpgrade
+                        loggedIn.e2eeKeysOnThisDevice
+                        (Local.model loggedIn.localState).dmChannels
+                    )
+            then
+                ( loggedIn, Command.batch [ cmd, Lamdera.sendToBackend (MessagesToUpgradeRequest id) ] )
+
+            else
+                ( loggedIn, cmd )
+
+        _ ->
+            ( loggedIn, cmd )
+
+
+sendExchangesForEncryptedDms :
+    Time.Posix
+    -> LoggedIn2
+    -> Command FrontendOnly ToBackend FrontendMsg_
+    -> ( LoggedIn2, Command FrontendOnly ToBackend FrontendMsg_ )
+sendExchangesForEncryptedDms time loggedIn cmd =
     let
         local : LocalState
         local =
             Local.model loggedIn.localState
     in
-    case User.getUser otherUserId local.localUser |> Maybe.andThen .publicKey of
-        Nothing ->
-            Err "The other person hasn't created a private key yet"
+    List.foldl
+        (\( otherUserId, pending ) ( loggedIn2, cmd2 ) ->
+            case SeqDict.get otherUserId local.dmChannels of
+                Just dmChannel ->
+                    case dmChannel.e2ee of
+                        DmChannel.E2eeEnabled data ->
+                            case data.mlKem of
+                                Just _ ->
+                                    ( loggedIn2, cmd2 )
 
-        Just otherPublicKey ->
-            case X25519.sharedSecret privateKey otherPublicKey of
+                                Nothing ->
+                                    FrontendExtra.handleLocalChange
+                                        time
+                                        (Local_SetE2eeMlKem { otherUserId = otherUserId } pending.exchange |> Just)
+                                        loggedIn2
+                                        cmd2
+
+                        DmChannel.E2eeRequestedBy _ ->
+                            ( loggedIn2, cmd2 )
+
+                        DmChannel.E2eeDeclinedBy _ ->
+                            ( loggedIn2, cmd2 )
+
+                        DmChannel.E2eeDisabled _ ->
+                            ( loggedIn2, cmd2 )
+
                 Nothing ->
-                    Err "The other person's public key is not usable"
+                    ( loggedIn2, cmd2 )
+        )
+        ( loggedIn, cmd )
+        (SeqDict.toList loggedIn.pendingHybridSecrets)
 
-                Just secret ->
-                    Encryption.storeSharedSecret otherUserId (X25519.sharedSecretToBytes secret) |> Ok
+
+dmKeyVersion : Viewing_DmId -> LocalState -> Encryption.KeyVersion
+dmKeyVersion id local =
+    case SeqDict.get id.otherUserId local.dmChannels of
+        Just dmChannel ->
+            case dmChannel.e2ee of
+                DmChannel.E2eeEnabled data ->
+                    DmChannel.currentKeyVersion data
+
+                DmChannel.E2eeRequestedBy _ ->
+                    Encryption.X25519Only
+
+                DmChannel.E2eeDeclinedBy _ ->
+                    Encryption.X25519Only
+
+                DmChannel.E2eeDisabled _ ->
+                    Encryption.X25519Only
+
+        Nothing ->
+            Encryption.X25519Only
 
 
 {-| The edit can't be sent until the browser has encrypted it, so the request is remembered
@@ -11579,6 +12053,7 @@ startEncryptingEdit id threadRoute contentAndEmbeds loggedIn =
     , Encryption.encryptMessage
         loggedIn.encryptionRequests.nextEncryptionRequestId
         id
+        (dmKeyVersion id (Local.model loggedIn.localState))
         Message.contentAndEmbedsCodec
         contentAndEmbeds
     )
@@ -11663,6 +12138,7 @@ startEncryptingMessage id threadRoute draft contentAndEmbeds loggedIn =
     , Encryption.encryptMessageAndNotification
         loggedIn.encryptionRequests.nextEncryptManyRequestId
         id
+        (dmKeyVersion id (Local.model loggedIn.localState))
         Message.contentAndEmbedsCodec
         contentAndEmbeds
         -- The server can't write the recipient's push notification for a message it can't

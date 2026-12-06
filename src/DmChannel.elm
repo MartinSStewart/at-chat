@@ -6,10 +6,13 @@ module DmChannel exposing
     , E2eeStatus(..)
     , FrontendDmChannel
     , LoadedMessages
+    , MlKemExchange
     , addRepliedToMatches
     , backendInit
+    , currentKeyVersion
     , frontendInit
     , gamesToFrontend
+    , hasCurrentKey
     , latestFrontendMessageId
     , latestFrontendThreadMessageId
     , latestMessageId
@@ -33,11 +36,13 @@ import Discord
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId(..))
 import Drawing exposing (Drawing)
 import Effect.Time as Time
+import Encryption exposing (KeyVersion(..), KeysOnDevice)
 import Game exposing (BackendGameData)
 import Id exposing (ChannelId, ChannelMessageId, GamePublicId, Id, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage, UserId)
 import IdArray exposing (IdArray)
 import Message exposing (Message)
 import MessageArray exposing (MessageArray)
+import MlKem
 import NonemptyDict exposing (NonemptyDict)
 import OneToOne exposing (OneToOne)
 import SecretId exposing (SecretId)
@@ -67,7 +72,43 @@ type E2eeStatus
 
 
 type alias E2eeEnabledData =
-    { enabledAt : Time.Posix, requestedBy : ( Id UserId, SessionIdHash ) }
+    { enabledAt : Time.Posix
+    , requestedBy : ( Id UserId, SessionIdHash )
+    , mlKem : Maybe MlKemExchange
+    }
+
+
+{-| The ML-KEM half of a conversation's hybrid key. One side encapsulates to the other's
+ML-KEM key, and the ciphertext is kept here so either side can work the key out again on
+another device. Until this is set the conversation uses the X25519 only key.
+-}
+type alias MlKemExchange =
+    { ciphertext : MlKem.Ciphertext
+    , encapsulatedBy : Id UserId
+    , -- Part of what the encapsulation's randomness is worked out from (see
+      -- E2eeKey.encapsulate), so that turning encryption off and on again gives a new key.
+      encapsulatedAt : Time.Posix
+    }
+
+
+{-| The key new messages in the conversation are encrypted with.
+-}
+currentKeyVersion : E2eeEnabledData -> KeyVersion
+currentKeyVersion data =
+    case data.mlKem of
+        Just _ ->
+            X25519AndMlKem
+
+        Nothing ->
+            X25519Only
+
+
+{-| Whether a browser holding these keys can send messages in a conversation, and read
+the ones already moved onto its current key.
+-}
+hasCurrentKey : Id UserId -> KeysOnDevice -> E2eeEnabledData -> Bool
+hasCurrentKey otherUserId keys data =
+    Encryption.hasKey (currentKeyVersion data) otherUserId keys
 
 
 type alias DiscordDmChannel =

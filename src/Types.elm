@@ -54,6 +54,8 @@ module Types exposing
     , PendingEncryptedManyMessages
     , PendingEncryptedMessage
     , PendingGatewayReconnect
+    , PendingHybridSecret
+    , PendingUpgrade
     , PublicGoMatch(..)
     , RepliedToData(..)
     , RevealedSpoilers
@@ -92,6 +94,7 @@ import DmChannel exposing (BackendDmChannel, DiscordDmChannel, DiscordFrontendDm
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId)
 import Drawing
 import Duration exposing (Duration)
+import E2eeKey
 import Editable
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Browser.Navigation exposing (Key)
@@ -103,7 +106,7 @@ import Effect.Websocket as Websocket
 import EmailAddress exposing (EmailAddress)
 import Embed exposing (EmbedData)
 import Emoji exposing (CachedEmojiData, EmojiOrCustomEmoji, SkinTone)
-import Encryption exposing (BytesHash, DecryptManyRequestId, DecryptRequestId, EncryptFileRequestId, EncryptManyRequestId, EncryptRequestId, EncryptedData)
+import Encryption exposing (BytesHash, DecryptManyRequestId, DecryptRequestId, EncryptFileRequestId, EncryptManyRequestId, EncryptRequestId, EncryptedData, UpgradeRequestId)
 import FileStatus exposing (Attachment, BackendFileData, FileData, FileDataWithImage, FileHash, FileId, FileStatus, PeerToPeerFile, PeerToPeerId)
 import Game
 import Go
@@ -164,7 +167,6 @@ import UserColor exposing (UserColor)
 import UserSession exposing (ChannelHeaderTab, DiscordFrontendUser, FrontendUserSession, NotificationMode, SlackFrontendUser, ToBeFilledInByBackend, UserOptionSection, UserSession)
 import VisibleMessages exposing (PageRequest)
 import WordSpellingGame exposing (WordList)
-import X25519
 
 
 type alias FrontendModel =
@@ -291,10 +293,14 @@ type alias LoggedIn2 =
     , showInviteLinkQrCode : Maybe (SecretId InviteLinkId)
     , searchOverlayQuery : String
     , searchOverlaySelection : Int
-    , showNewPrivateKey : Maybe X25519.PrivateKey
+    , showNewPrivateKey : Maybe E2eeKey.PrivateKey
     , e2eeError : Maybe String
     , e2eePrivateKeyText : String
-    , e2eeKeysOnThisDevice : SeqSet (Id UserId)
+    , e2eeKeysOnThisDevice : Encryption.KeysOnDevice
+    , -- A conversation's hybrid secret, from when this client encapsulated to the other
+      -- person until the server accepts the ciphertext. Someone else's could get there
+      -- first, and then this one is no use.
+      pendingHybridSecrets : SeqDict (Id UserId) PendingHybridSecret
     , encryptionRequests : EncryptionRequests
     , e2eeSectionsExpanded : SeqDict (Id UserId) Bool
     , {- We want to slightly change the letter spacing for textarea's on Safari in order to force it to recalculate word wrap.
@@ -323,6 +329,23 @@ type alias EncryptionRequests =
     , pendingEncryptedEdits : SeqDict (Id EncryptRequestId) PendingEncryptedEdit
     , pendingEncryptedFiles : SeqDict (Id EncryptFileRequestId) PendingEncryptedFile
     , nextEncryptFileRequestId : Id EncryptFileRequestId
+    , pendingUpgrades : SeqDict (Id UpgradeRequestId) PendingUpgrade
+    , nextUpgradeRequestId : Id UpgradeRequestId
+    }
+
+
+type alias PendingHybridSecret =
+    { exchange : DmChannel.MlKemExchange
+    , secret : Bytes
+    }
+
+
+{-| Messages handed to the browser to be moved onto a conversation's hybrid key. The hashes
+are of the ciphertext they had, so the server only replaces ones nobody has changed since.
+-}
+type alias PendingUpgrade =
+    { id : Viewing_DmId
+    , messages : List ( ThreadRouteWithMessage, BytesHash )
     }
 
 
@@ -866,6 +889,8 @@ type ToBackend
     | AdminToBackend Pages.Admin.ToBackend
     | LogOutRequest SessionIdHash
     | LocalModelChangeRequest ChangeId LocalChange
+    | MessagesToUpgradeRequest Viewing_DmId
+    | UpgradedEncryptedMessagesRequest Viewing_DmId (List ( ThreadRouteWithMessage, BytesHash, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) ))
     | TwoFactorToBackend TwoFactorAuthentication.ToBackend
     | JoinGuildByInviteRequest (Id GuildId) (SecretId InviteLinkId)
     | FinishUserCreationRequest InitialLoadRequest PersonName UserAgent
@@ -1213,6 +1238,9 @@ type ToFrontend
     | GetPublicGoMatchResponse (Result () Go.PublicGoMatchResponse)
     | ExportChannelResponse { fileName : String, json : String }
     | ImportChannelResponse (Id GuildId) (Result ImportChannelError { encryptedMessages : Int })
+    | -- Up to a batch of a conversation's messages still encrypted with the X25519 only key.
+      -- An empty list means there are none left.
+      MessagesToUpgradeResponse Viewing_DmId (List ( ThreadRouteWithMessage, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) ))
 
 
 type alias LoginData =
@@ -1407,7 +1435,7 @@ type ServerChange
     | Server_E2eeRequestCancelled Viewing_DmId
     | Server_E2eeRequestDeclined Viewing_DmId (Id UserId)
     | Server_E2eeAccepted Viewing_DmId Time.Posix
-    | Server_SetPublicKey (Id UserId) X25519.PublicKey
+    | Server_SetPublicKey (Id UserId) E2eeKey.PublicKey
     | Server_SendEncryptedMessage
         { senderId : Id UserId
         , sender : FrontendUser
@@ -1420,6 +1448,8 @@ type ServerChange
         }
     | Server_SendEncryptedEditMessage Time.Posix (Id UserId) Viewing_DmId ThreadRouteWithMessage (SeqSet FileHash) (EncryptedData (MessageContent (Id UserId) (Id ChannelId)))
     | Server_DisableE2ee Time.Posix (Id UserId) Viewing_DmId
+    | Server_SetE2eeMlKem Viewing_DmId DmChannel.MlKemExchange
+    | Server_EncryptedMessagesUpgraded Viewing_DmId (List ( ThreadRouteWithMessage, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) ))
 
 
 type LocalChange
@@ -1498,11 +1528,12 @@ type LocalChange
     | Local_RequestE2ee Viewing_DmId
     | Local_DeclineE2eeRequestAsInitiator Viewing_DmId
     | Local_DeclineE2eeRequest Viewing_DmId
-    | Local_SetPublicKey X25519.PublicKey (ToBeFilledInByBackend (SeqDict Viewing_DmId ChannelDataToEncrypt))
+    | Local_SetPublicKey E2eeKey.PublicKey (ToBeFilledInByBackend (SeqDict Viewing_DmId ChannelDataToEncrypt))
     | Local_EncryptOldMessages Viewing_DmId (List ( ThreadRouteWithMessage, SeqSet FileHash, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) ))
     | Local_DisableE2ee Viewing_DmId (ToBeFilledInByBackend ChannelDataToDecrypt)
     | Local_DecryptOldMessages Viewing_DmId Time.Posix (List ( ThreadRouteWithMessage, MessageContent (Id UserId) (Id ChannelId) ))
     | Local_SetE2eeRisksAccepted Bool
+    | Local_SetE2eeMlKem Viewing_DmId DmChannel.MlKemExchange
     | Local_AcceptE2ee Viewing_DmId Time.Posix (ToBeFilledInByBackend (SeqDict Viewing_DmId ChannelDataToEncrypt))
     | -- The second ciphertext is the line the recipient's push notification shows. The
       -- server can't write one for a message it can't read, so the sender encrypts it too.

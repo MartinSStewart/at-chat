@@ -179,7 +179,7 @@ encapsulationKeyFromList bytes =
             encodedT =
                 List.take (384 * k) bytes
         in
-        if (byteDecode 12 encodedT |> List.map (modBy q) |> byteEncode 12) == encodedT then
+        if (unpackBits 12 encodedT |> List.map (modBy q) |> packBits 12) == encodedT then
             Just (EncapsulationKey bytes)
 
         else
@@ -275,8 +275,8 @@ pkeKeyGen d =
                 (matrix rho)
                 eHat
     in
-    { encryptionKey = List.concatMap (byteEncode 12) tHat ++ rho
-    , decryptionKey = List.concatMap (byteEncode 12) sHat
+    { encryptionKey = List.concatMap (packBits 12) tHat ++ rho
+    , decryptionKey = List.concatMap (packBits 12) sHat
     }
 
 
@@ -291,7 +291,7 @@ pkeEncrypt encryptionKey m r =
 
         tHat : List (List Int)
         tHat =
-            List.Extra.greedyGroupsOf 384 encodedT |> List.map (byteDecode 12)
+            List.Extra.greedyGroupsOf 384 encodedT |> List.map (unpackBits 12)
 
         yHat : List (List Int)
         yHat =
@@ -314,14 +314,14 @@ pkeEncrypt encryptionKey m r =
 
         mu : List Int
         mu =
-            byteDecode 1 m |> List.map (decompress 1)
+            unpackBits 1 m |> List.map (decompress 1)
 
         v : List Int
         v =
             polyAdd (polyAdd (inverseNtt (dotNtt tHat yHat)) e2) mu
     in
-    List.concatMap (\poly -> List.map (compress du) poly |> byteEncode du) u
-        ++ byteEncode dv (List.map (compress dv) v)
+    List.concatMap (\poly -> List.map (compress du) poly |> packBits du) u
+        ++ packBits dv (List.map (compress dv) v)
 
 
 {-| K-PKE.Decrypt (FIPS 203 algorithm 15).
@@ -335,21 +335,21 @@ pkeDecrypt decryptionKey ciphertext =
         u : List (List Int)
         u =
             List.Extra.greedyGroupsOf (32 * du) c1
-                |> List.map (\bytes -> byteDecode du bytes |> List.map (decompress du))
+                |> List.map (\bytes -> unpackBits du bytes |> List.map (decompress du))
 
         v : List Int
         v =
-            byteDecode dv c2 |> List.map (decompress dv)
+            unpackBits dv c2 |> List.map (decompress dv)
 
         sHat : List (List Int)
         sHat =
-            List.Extra.greedyGroupsOf 384 decryptionKey |> List.map (\bytes -> byteDecode 12 bytes |> List.map (modBy q))
+            List.Extra.greedyGroupsOf 384 decryptionKey |> List.map (\bytes -> unpackBits 12 bytes |> List.map (modBy q))
 
         w : List Int
         w =
             polySub v (inverseNtt (dotNtt sHat (List.map ntt u)))
     in
-    List.map (compress 1) w |> byteEncode 1
+    List.map (compress 1) w |> packBits 1
 
 
 {-| Row i holds Â[i][j] for each j.
@@ -585,20 +585,20 @@ powModQ base exponent =
 {-| ByteEncode (FIPS 203 algorithm 5): each value takes `d` bits, least significant first,
 packed into bytes least significant bit first.
 -}
-byteEncode : Int -> List Int -> List Int
-byteEncode d values =
-    byteEncodeHelp d values 0 0 []
+packBits : Int -> List Int -> List Int
+packBits d values =
+    packBitsHelp d values 0 0 []
 
 
-byteEncodeHelp : Int -> List Int -> Int -> Int -> List Int -> List Int
-byteEncodeHelp d values acc accBits output =
+packBitsHelp : Int -> List Int -> Int -> Int -> List Int -> List Int
+packBitsHelp d values acc accBits output =
     if accBits >= 8 then
-        byteEncodeHelp d values (acc // 256) (accBits - 8) (modBy 256 acc :: output)
+        packBitsHelp d values (acc // 256) (accBits - 8) (modBy 256 acc :: output)
 
     else
         case values of
             value :: rest ->
-                byteEncodeHelp d rest (acc + value * 2 ^ accBits) (accBits + d) output
+                packBitsHelp d rest (acc + value * 2 ^ accBits) (accBits + d) output
 
             [] ->
                 List.reverse output
@@ -607,20 +607,20 @@ byteEncodeHelp d values acc accBits output =
 {-| ByteDecode (FIPS 203 algorithm 6), without the reduction mod q that d = 12 calls for,
 which is left to the caller.
 -}
-byteDecode : Int -> List Int -> List Int
-byteDecode d bytes =
-    byteDecodeHelp d bytes 0 0 []
+unpackBits : Int -> List Int -> List Int
+unpackBits d bytes =
+    unpackBitsHelp d bytes 0 0 []
 
 
-byteDecodeHelp : Int -> List Int -> Int -> Int -> List Int -> List Int
-byteDecodeHelp d bytes acc accBits output =
+unpackBitsHelp : Int -> List Int -> Int -> Int -> List Int -> List Int
+unpackBitsHelp d bytes acc accBits output =
     if accBits >= d then
-        byteDecodeHelp d bytes (acc // 2 ^ d) (accBits - d) (modBy (2 ^ d) acc :: output)
+        unpackBitsHelp d bytes (acc // 2 ^ d) (accBits - d) (modBy (2 ^ d) acc :: output)
 
     else
         case bytes of
             byte :: rest ->
-                byteDecodeHelp d rest (acc + byte * 2 ^ accBits) (accBits + 8) output
+                unpackBitsHelp d rest (acc + byte * 2 ^ accBits) (accBits + 8) output
 
             [] ->
                 List.reverse output

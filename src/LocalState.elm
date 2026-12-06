@@ -184,6 +184,8 @@ module LocalState exposing
     , typingIn
     , updateAdminData
     , updateChannel
+    , upgradeEncryptedMessage
+    , upgradeEncryptedMessageFrontend
     , userIsLoadingDiscordChannel
     , usersMentionedOrRepliedToBackend
     , usersMentionedOrRepliedToFrontend
@@ -2779,6 +2781,131 @@ editEncryptedMessageFrontendHelperNoThread time editedBy fileHashes newContent m
 
         _ ->
             Err ()
+
+
+{-| Replaces an encrypted message's ciphertext with the same message under the hybrid
+key, and gives back the ciphertext it had. Nothing if the message isn't loaded or isn't
+encrypted.
+-}
+upgradeEncryptedMessageFrontend :
+    EncryptedData (MessageContent userId (Id ChannelId))
+    -> ThreadRouteWithMessage
+    -> { b | messages : MessageArray ChannelMessageId userId channelId, threads : SeqDict (Id ChannelMessageId) (FrontendGenericThread userId channelId) }
+    -> Maybe ( EncryptedData (MessageContent userId (Id ChannelId)), { b | messages : MessageArray ChannelMessageId userId channelId, threads : SeqDict (Id ChannelMessageId) (FrontendGenericThread userId channelId) } )
+upgradeEncryptedMessageFrontend newContent threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadMessageIndex messageId ->
+            case SeqDict.get threadMessageIndex channel.threads of
+                Just thread ->
+                    case upgradeEncryptedMessageFrontendNoThread newContent messageId thread of
+                        Just ( oldContent, thread2 ) ->
+                            Just ( oldContent, { channel | threads = SeqDict.insert threadMessageIndex thread2 channel.threads } )
+
+                        Nothing ->
+                            Nothing
+
+                Nothing ->
+                    Nothing
+
+        NoThreadWithMessage messageId ->
+            upgradeEncryptedMessageFrontendNoThread newContent messageId channel
+
+
+upgradeEncryptedMessageFrontendNoThread :
+    EncryptedData (MessageContent userId (Id ChannelId))
+    -> Id messageId
+    -> { b | messages : MessageArray messageId userId channelId }
+    -> Maybe ( EncryptedData (MessageContent userId (Id ChannelId)), { b | messages : MessageArray messageId userId channelId } )
+upgradeEncryptedMessageFrontendNoThread newContent messageIndex channel =
+    case MessageArray.get messageIndex channel.messages of
+        Just (EncryptedUserTextMessage data) ->
+            Just
+                ( data.content
+                , { channel
+                    | messages =
+                        MessageArray.set
+                            messageIndex
+                            (EncryptedUserTextMessage { data | content = newContent })
+                            channel.messages
+                  }
+                )
+
+        _ ->
+            Nothing
+
+
+{-| The backend side of `upgradeEncryptedMessageFrontend`. Only replaces the ciphertext if
+it still hashes to `oldHash`, so that an edit made after the browser was handed the old
+ciphertext isn't overwritten by the message from before the edit.
+-}
+upgradeEncryptedMessage :
+    BytesHash
+    -> EncryptedData (MessageContent userId (Id ChannelId))
+    -> ThreadRouteWithMessage
+    ->
+        { b
+            | messages : IdArray ChannelMessageId (Message ChannelMessageId userId channelId)
+            , threads :
+                SeqDict
+                    (Id ChannelMessageId)
+                    { c
+                        | messages : IdArray ThreadMessageId (Message ThreadMessageId userId channelId)
+                    }
+        }
+    ->
+        Maybe
+            { b
+                | messages : IdArray ChannelMessageId (Message ChannelMessageId userId channelId)
+                , threads :
+                    SeqDict
+                        (Id ChannelMessageId)
+                        { c
+                            | messages : IdArray ThreadMessageId (Message ThreadMessageId userId channelId)
+                        }
+            }
+upgradeEncryptedMessage oldHash newContent threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadMessageIndex messageId ->
+            case SeqDict.get threadMessageIndex channel.threads of
+                Just thread ->
+                    case upgradeEncryptedMessageNoThread oldHash newContent messageId thread of
+                        Just thread2 ->
+                            Just { channel | threads = SeqDict.insert threadMessageIndex thread2 channel.threads }
+
+                        Nothing ->
+                            Nothing
+
+                Nothing ->
+                    Nothing
+
+        NoThreadWithMessage messageId ->
+            upgradeEncryptedMessageNoThread oldHash newContent messageId channel
+
+
+upgradeEncryptedMessageNoThread :
+    BytesHash
+    -> EncryptedData (MessageContent userId (Id ChannelId))
+    -> Id messageId
+    -> { b | messages : IdArray messageId (Message messageId userId channelId) }
+    -> Maybe { b | messages : IdArray messageId (Message messageId userId channelId) }
+upgradeEncryptedMessageNoThread oldHash newContent messageIndex channel =
+    case IdArray.get messageIndex channel.messages of
+        Just (EncryptedUserTextMessage data) ->
+            if Encryption.hash data.content == oldHash && Encryption.keyVersion data.content /= Encryption.keyVersion newContent then
+                Just
+                    { channel
+                        | messages =
+                            IdArray.set
+                                messageIndex
+                                (EncryptedUserTextMessage { data | content = newContent })
+                                channel.messages
+                    }
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
 
 
 forgetEditTyping :

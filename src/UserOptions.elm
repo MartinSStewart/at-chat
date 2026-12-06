@@ -19,6 +19,7 @@ import Discord
 import DiscordUserData exposing (DiscordUserLoadingData(..))
 import DmChannel exposing (E2eeStatus(..))
 import Drawing exposing (Drawing)
+import E2eeKey
 import Editable
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Lamdera as Lamdera exposing (ClientId)
@@ -58,7 +59,6 @@ import User exposing (FrontendUser)
 import UserAgent exposing (Browser(..), Device(..), UserAgent)
 import UserColor exposing (UserColor)
 import UserSession exposing (NotificationMode(..), PushSubscription(..), SlackFrontendUser, UserOptionSection(..))
-import X25519
 
 
 currentDeviceText : String
@@ -660,11 +660,11 @@ view windowSize textInputFocus time local loggedIn loaded model =
                             in
                             [ MyUi.copyBox
                                 (Dom.id "userOptions_publicKey")
-                                (Just "Your public key")
+                                (Just "Your public key's fingerprint")
                                 PressedCopyText
                                 FrontendNoOp
                                 loaded
-                                (X25519.publicKeyToString publicKey)
+                                (E2eeKey.fingerprint publicKey)
                                 |> Ui.el [ Ui.paddingXY 16 0, Ui.widthMax 400 ]
                             , Ui.column
                                 [ Ui.paddingXY 16 0, Ui.spacing 4 ]

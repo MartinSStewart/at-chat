@@ -7,7 +7,11 @@ port module Encryption exposing
     , EncryptRequestId
     , EncryptedData(..)
     , FromJs(..)
+    , KeyVersion(..)
+    , KeysOnDevice
     , ToJs(..)
+    , UpgradeRequestId
+    , addMlKemText
     , declineE2eeText
     , decryptManyMessages
     , decryptMessage
@@ -23,8 +27,12 @@ port module Encryption exposing
     , enterPrivateKeyText
     , fromJs
     , fromJsCodec
+    , hasKey
     , hash
     , info
+    , insertKey
+    , keyVersion
+    , keysOnDevice
     , missingPrivateKeyText
     , notificationText
     , requestAcceptedText
@@ -32,7 +40,9 @@ port module Encryption exposing
     , storeSharedSecret
     , toAcceptE2eeText
     , toBase64
+    , toBase64WithKeyVersion
     , toJsCodec
+    , upgradeMessages
     , waitingForE2eeText
     , youDeclinedE2eeText
     )
@@ -67,17 +77,67 @@ import Html.Attributes
 import Id exposing (Id, UserId, Viewing_DmId)
 import RichText
 import SeqDict
-import SeqSet
+import SeqSet exposing (SeqSet)
 import Serialize
 import Sticker exposing (AnimationMode(..))
 import String.Nonempty exposing (NonemptyString(..))
 import Ui
 
 
-{-| OpaqueVariants.
+{-| OpaqueVariants. The key version is which of the conversation's keys this was encrypted
+with, so that a conversation can hold some of each while it's being moved to the hybrid
+key.
 -}
 type EncryptedData a
-    = EncryptedData Bytes
+    = EncryptedData KeyVersion Bytes
+
+
+{-| Which key a conversation's messages are encrypted with. `X25519Only` is the key from
+before ML-KEM was added; conversations move off it once both people have an ML-KEM key.
+-}
+type KeyVersion
+    = X25519Only
+    | X25519AndMlKem
+
+
+keyVersion : EncryptedData a -> KeyVersion
+keyVersion (EncryptedData version _) =
+    version
+
+
+{-| Which conversations this browser holds each version of key for.
+-}
+type alias KeysOnDevice =
+    { x25519Only : SeqSet (Id UserId)
+    , hybrid : SeqSet (Id UserId)
+    }
+
+
+keysOnDevice : { a | e2eeKeys : List (Id UserId), e2eeHybridKeys : List (Id UserId) } -> KeysOnDevice
+keysOnDevice startupData =
+    { x25519Only = SeqSet.fromList startupData.e2eeKeys
+    , hybrid = SeqSet.fromList startupData.e2eeHybridKeys
+    }
+
+
+hasKey : KeyVersion -> Id UserId -> KeysOnDevice -> Bool
+hasKey version otherUserId keys =
+    case version of
+        X25519Only ->
+            SeqSet.member otherUserId keys.x25519Only
+
+        X25519AndMlKem ->
+            SeqSet.member otherUserId keys.hybrid
+
+
+insertKey : KeyVersion -> Id UserId -> KeysOnDevice -> KeysOnDevice
+insertKey version otherUserId keys =
+    case version of
+        X25519Only ->
+            { keys | x25519Only = SeqSet.insert otherUserId keys.x25519Only }
+
+        X25519AndMlKem ->
+            { keys | hybrid = SeqSet.insert otherUserId keys.hybrid }
 
 
 {-| OpaqueVariants.
@@ -106,15 +166,41 @@ type EncryptFileRequestId
     = EncryptFileRequestId Never
 
 
+type UpgradeRequestId
+    = UpgradeRequestId Never
+
+
 toBase64 : EncryptedData a -> String
-toBase64 (EncryptedData bytes) =
+toBase64 (EncryptedData _ bytes) =
     Base64.fromBytes bytes |> Maybe.withDefault ""
+
+
+{-| One byte for the key version (1 or 2, as `keyVersionCodec` numbers them) and then the
+ciphertext, for the service worker, which has to pick a key before it can decrypt a push
+notification.
+-}
+toBase64WithKeyVersion : EncryptedData a -> String
+toBase64WithKeyVersion (EncryptedData version bytes) =
+    Bytes.Encode.sequence
+        [ Bytes.Encode.unsignedInt8
+            (case version of
+                X25519Only ->
+                    1
+
+                X25519AndMlKem ->
+                    2
+            )
+        , Bytes.Encode.bytes bytes
+        ]
+        |> Bytes.Encode.encode
+        |> Base64.fromBytes
+        |> Maybe.withDefault ""
 
 
 {-| A very low effort hash of the encrypted data since the data is already randomly distributed.
 -}
 hash : EncryptedData a -> BytesHash
-hash (EncryptedData bytes) =
+hash (EncryptedData _ bytes) =
     Bytes.Decode.decode
         (Bytes.Decode.map2
             (\high low -> BytesHash (high * 4294967296 + low))
@@ -125,7 +211,7 @@ hash (EncryptedData bytes) =
         |> Maybe.withDefault (BytesHash 0)
 
 
-encryptedData : Bytes -> EncryptedData a
+encryptedData : KeyVersion -> Bytes -> EncryptedData a
 encryptedData =
     EncryptedData
 
@@ -183,6 +269,11 @@ toAcceptE2eeText =
 requestAcceptedText : String
 requestAcceptedText =
     "accepted and E2EE is now enabled. Enter your private key here to decrypted messages"
+
+
+addMlKemText : String
+addMlKemText =
+    "Enter your private key again to add post-quantum (ML-KEM) encryption to this conversation."
 
 
 missingPrivateKeyText : String
@@ -272,52 +363,82 @@ The following is not encrypted:
 
 
 type ToJs data
-    = ToJs_StoreSharedSecret { otherUserId : Id UserId, sharedSecret : Bytes }
-    | ToJs_EncryptNewMessage { requestId : Id EncryptRequestId, otherUserId : Id UserId, data : data }
-    | ToJs_DecryptNewMessage { requestId : Id DecryptRequestId, otherUserId : Id UserId, data : Bytes }
-    | ToJs_DecryptManyMessages { requestId : Id DecryptManyRequestId, otherUserId : Id UserId, data : List Bytes }
-    | ToJs_EncryptManyMessages { requestId : Id EncryptManyRequestId, otherUserId : Id UserId, data : List Bytes }
+    = ToJs_StoreSharedSecret { otherUserId : Id UserId, keyVersion : KeyVersion, sharedSecret : Bytes }
+    | ToJs_EncryptNewMessage { requestId : Id EncryptRequestId, otherUserId : Id UserId, keyVersion : KeyVersion, data : data }
+    | ToJs_DecryptNewMessage { requestId : Id DecryptRequestId, otherUserId : Id UserId, data : EncryptedData () }
+    | ToJs_DecryptManyMessages { requestId : Id DecryptManyRequestId, otherUserId : Id UserId, data : List (EncryptedData ()) }
+    | ToJs_EncryptManyMessages { requestId : Id EncryptManyRequestId, otherUserId : Id UserId, keyVersion : KeyVersion, data : List Bytes }
     | ToJs_EncryptFile { requestId : Id EncryptFileRequestId, contentType : String, data : Bytes }
     | ToJs_StoreFileKeys (List { fileHash : String, key : Bytes })
+    | ToJs_UpgradeMessages { requestId : Id UpgradeRequestId, otherUserId : Id UserId, data : List (EncryptedData ()) }
 
 
-storeSharedSecret : Id UserId -> Bytes -> Command FrontendOnly toMsg msg
-storeSharedSecret otherUserId sharedSecret =
+storeSharedSecret : Id UserId -> KeyVersion -> Bytes -> Command FrontendOnly toMsg msg
+storeSharedSecret otherUserId version sharedSecret =
     Serialize.encodeToBytes
         (toJsCodec Serialize.unit)
-        (ToJs_StoreSharedSecret { otherUserId = otherUserId, sharedSecret = sharedSecret })
+        (ToJs_StoreSharedSecret { otherUserId = otherUserId, keyVersion = version, sharedSecret = sharedSecret })
         |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
 
 
-encryptMessage : Id EncryptRequestId -> Viewing_DmId -> Serialize.Codec e a -> a -> Command FrontendOnly toMsg msg
-encryptMessage requestId id dataCodec data =
+encryptMessage :
+    Id EncryptRequestId
+    -> Viewing_DmId
+    -> KeyVersion
+    -> Serialize.Codec e a
+    -> a
+    -> Command FrontendOnly toMsg msg
+encryptMessage requestId id version dataCodec data =
     Serialize.encodeToBytes
         (toJsCodec dataCodec)
-        (ToJs_EncryptNewMessage { requestId = requestId, otherUserId = id.otherUserId, data = data })
+        (ToJs_EncryptNewMessage { requestId = requestId, otherUserId = id.otherUserId, keyVersion = version, data = data })
         |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
 
 
 decryptMessage : Id DecryptRequestId -> Viewing_DmId -> EncryptedData a -> Command FrontendOnly toMsg msg
-decryptMessage requestId id (EncryptedData data) =
+decryptMessage requestId id data =
     Serialize.encodeToBytes
         (toJsCodec Serialize.unit)
-        (ToJs_DecryptNewMessage { requestId = requestId, otherUserId = id.otherUserId, data = data })
+        (ToJs_DecryptNewMessage { requestId = requestId, otherUserId = id.otherUserId, data = forgetContent data })
         |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
+
+
+forgetContent : EncryptedData a -> EncryptedData ()
+forgetContent (EncryptedData version bytes) =
+    EncryptedData version bytes
 
 
 encryptManyMessages :
     Id EncryptManyRequestId
     -> Viewing_DmId
+    -> KeyVersion
     -> Serialize.Codec e a
     -> List a
     -> Command FrontendOnly toMsg msg
-encryptManyMessages requestId id dataCodec messages =
+encryptManyMessages requestId id version dataCodec messages =
     Serialize.encodeToBytes
         (toJsCodec Serialize.unit)
         (ToJs_EncryptManyMessages
             { requestId = requestId
             , otherUserId = id.otherUserId
+            , keyVersion = version
             , data = List.map (Serialize.encodeToBytesWithoutVersion dataCodec) messages
+            }
+        )
+        |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
+
+
+{-| Decrypts each message with whichever key it was encrypted with and encrypts it again
+with the conversation's hybrid key, without the plain text coming back over the port.
+-}
+upgradeMessages : Id UpgradeRequestId -> Viewing_DmId -> List (EncryptedData a) -> Command FrontendOnly toMsg msg
+upgradeMessages requestId id messages =
+    Serialize.encodeToBytes
+        (toJsCodec Serialize.unit)
+        (ToJs_UpgradeMessages
+            { requestId = requestId
+            , otherUserId = id.otherUserId
+            , data = List.map forgetContent messages
             }
         )
         |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
@@ -326,16 +447,18 @@ encryptManyMessages requestId id dataCodec messages =
 encryptMessageAndNotification :
     Id EncryptManyRequestId
     -> Viewing_DmId
+    -> KeyVersion
     -> Serialize.Codec e a
     -> a
     -> String
     -> Command FrontendOnly toMsg msg
-encryptMessageAndNotification requestId id dataCodec message notification =
+encryptMessageAndNotification requestId id version dataCodec message notification =
     Serialize.encodeToBytes
         (toJsCodec Serialize.unit)
         (ToJs_EncryptManyMessages
             { requestId = requestId
             , otherUserId = id.otherUserId
+            , keyVersion = version
             , data =
                 [ Serialize.encodeToBytesWithoutVersion dataCodec message
                 , Bytes.Encode.encode (Bytes.Encode.string notification)
@@ -350,8 +473,8 @@ halves of `encryptMessageAndNotification` under whichever one the request was ma
 This puts the right one on the notification half.
 -}
 notificationText : EncryptedData a -> EncryptedData String
-notificationText (EncryptedData bytes) =
-    EncryptedData bytes
+notificationText (EncryptedData version bytes) =
+    EncryptedData version bytes
 
 
 decryptManyMessages : Id DecryptManyRequestId -> Viewing_DmId -> List (EncryptedData a) -> Command FrontendOnly toMsg msg
@@ -361,7 +484,7 @@ decryptManyMessages requestId id messages =
         (ToJs_DecryptManyMessages
             { requestId = requestId
             , otherUserId = id.otherUserId
-            , data = List.map (\(EncryptedData bytes) -> bytes) messages
+            , data = List.map forgetContent messages
             }
         )
         |> Command.sendToJsBytes "encryption_to_js" encryption_to_js
@@ -393,7 +516,7 @@ storeFileKeys keys =
 toJsCodec : Serialize.Codec e data -> Serialize.Codec e (ToJs data)
 toJsCodec dataCodec =
     Serialize.customType
-        (\a b c d e f g value ->
+        (\a b c d e f g h value ->
             case value of
                 ToJs_StoreSharedSecret argA ->
                     a argA
@@ -415,20 +538,30 @@ toJsCodec dataCodec =
 
                 ToJs_StoreFileKeys argA ->
                     g argA
+
+                ToJs_UpgradeMessages argA ->
+                    h argA
         )
         |> Serialize.variant1
             ToJs_StoreSharedSecret
-            (Serialize.record (\otherUserId sharedSecret -> { otherUserId = otherUserId, sharedSecret = sharedSecret })
+            (Serialize.record
+                (\otherUserId version sharedSecret ->
+                    { otherUserId = otherUserId, keyVersion = version, sharedSecret = sharedSecret }
+                )
                 |> Serialize.field .otherUserId Id.codec
+                |> Serialize.field .keyVersion keyVersionCodec
                 |> Serialize.field .sharedSecret Serialize.bytes
                 |> Serialize.finishRecord
             )
         |> Serialize.variant1
             ToJs_EncryptNewMessage
             (Serialize.record
-                (\requestId otherUserId data -> { requestId = requestId, otherUserId = otherUserId, data = data })
+                (\requestId otherUserId version data ->
+                    { requestId = requestId, otherUserId = otherUserId, keyVersion = version, data = data }
+                )
                 |> Serialize.field .requestId Id.codec
                 |> Serialize.field .otherUserId Id.codec
+                |> Serialize.field .keyVersion keyVersionCodec
                 |> Serialize.field .data dataCodec
                 |> Serialize.finishRecord
             )
@@ -438,7 +571,7 @@ toJsCodec dataCodec =
                 (\requestId otherUserId data -> { requestId = requestId, otherUserId = otherUserId, data = data })
                 |> Serialize.field .requestId Id.codec
                 |> Serialize.field .otherUserId Id.codec
-                |> Serialize.field .data Serialize.bytes
+                |> Serialize.field .data encryptedDataCodec
                 |> Serialize.finishRecord
             )
         |> Serialize.variant1
@@ -447,15 +580,18 @@ toJsCodec dataCodec =
                 (\requestId otherUserId data -> { requestId = requestId, otherUserId = otherUserId, data = data })
                 |> Serialize.field .requestId Id.codec
                 |> Serialize.field .otherUserId Id.codec
-                |> Serialize.field .data (Serialize.list Serialize.bytes)
+                |> Serialize.field .data (Serialize.list encryptedDataCodec)
                 |> Serialize.finishRecord
             )
         |> Serialize.variant1
             ToJs_EncryptManyMessages
             (Serialize.record
-                (\requestId otherUserId data -> { requestId = requestId, otherUserId = otherUserId, data = data })
+                (\requestId otherUserId version data ->
+                    { requestId = requestId, otherUserId = otherUserId, keyVersion = version, data = data }
+                )
                 |> Serialize.field .requestId Id.codec
                 |> Serialize.field .otherUserId Id.codec
+                |> Serialize.field .keyVersion keyVersionCodec
                 |> Serialize.field .data (Serialize.list Serialize.bytes)
                 |> Serialize.finishRecord
             )
@@ -479,11 +615,20 @@ toJsCodec dataCodec =
                     |> Serialize.finishRecord
                 )
             )
+        |> Serialize.variant1
+            ToJs_UpgradeMessages
+            (Serialize.record
+                (\requestId otherUserId data -> { requestId = requestId, otherUserId = otherUserId, data = data })
+                |> Serialize.field .requestId Id.codec
+                |> Serialize.field .otherUserId Id.codec
+                |> Serialize.field .data (Serialize.list encryptedDataCodec)
+                |> Serialize.finishRecord
+            )
         |> Serialize.finishCustomType
 
 
 type FromJs a
-    = FromJs_SharedSecretStored (Id UserId)
+    = FromJs_SharedSecretStored (Id UserId) KeyVersion
     | FromJs_SharedSecretFailed (Id UserId) String
     | FromJs_NewMessageEncrypted (Id EncryptRequestId) (EncryptedData a)
     | FromJs_NewMessageEncryptFailed (Id EncryptRequestId) String
@@ -500,6 +645,8 @@ type FromJs a
         , measured : Maybe FileStatus.MeasuredFile
         }
     | FromJs_FileEncryptFailed (Id EncryptFileRequestId) String
+    | FromJs_MessagesUpgraded (Id UpgradeRequestId) (List (Result () (EncryptedData a)))
+    | FromJs_MessagesUpgradeFailed (Id UpgradeRequestId) String
 
 
 port encryption_to_js : Bytes -> Cmd msg
@@ -526,10 +673,10 @@ fromJs aCodec msg =
 fromJsCodec : Serialize.Codec e a -> Serialize.Codec e (FromJs a)
 fromJsCodec aCodec =
     Serialize.customType
-        (\a b c d e f g h i j k value ->
+        (\a b c d e f g h i j k l m value ->
             case value of
-                FromJs_SharedSecretStored argA ->
-                    a argA
+                FromJs_SharedSecretStored argA argB ->
+                    a argA argB
 
                 FromJs_SharedSecretFailed argA argB ->
                     b argA argB
@@ -560,8 +707,14 @@ fromJsCodec aCodec =
 
                 FromJs_FileEncryptFailed argA argB ->
                     k argA argB
+
+                FromJs_MessagesUpgraded argA argB ->
+                    l argA argB
+
+                FromJs_MessagesUpgradeFailed argA argB ->
+                    m argA argB
         )
-        |> Serialize.variant1 FromJs_SharedSecretStored Id.codec
+        |> Serialize.variant2 FromJs_SharedSecretStored Id.codec keyVersionCodec
         |> Serialize.variant2 FromJs_SharedSecretFailed Id.codec Serialize.string
         |> Serialize.variant2 FromJs_NewMessageEncrypted Id.codec encryptedDataCodec
         |> Serialize.variant2 FromJs_NewMessageEncryptFailed Id.codec Serialize.string
@@ -587,12 +740,26 @@ fromJsCodec aCodec =
                 |> Serialize.finishRecord
             )
         |> Serialize.variant2 FromJs_FileEncryptFailed Id.codec Serialize.string
+        |> Serialize.variant2
+            FromJs_MessagesUpgraded
+            Id.codec
+            (Serialize.list (Serialize.result Serialize.unit encryptedDataCodec))
+        |> Serialize.variant2 FromJs_MessagesUpgradeFailed Id.codec Serialize.string
         |> Serialize.finishCustomType
 
 
+{-| A key version, then the ciphertext.
+-}
 encryptedDataCodec : Serialize.Codec e (EncryptedData a)
 encryptedDataCodec =
-    Serialize.map
-        encryptedData
-        (\(EncryptedData bytes) -> bytes)
-        Serialize.bytes
+    Serialize.record EncryptedData
+        |> Serialize.field keyVersion keyVersionCodec
+        |> Serialize.field (\(EncryptedData _ bytes) -> bytes) Serialize.bytes
+        |> Serialize.finishRecord
+
+
+{-| A 32 bit index starting from 1, which is how `Serialize.enum` writes it.
+-}
+keyVersionCodec : Serialize.Codec e KeyVersion
+keyVersionCodec =
+    Serialize.enum X25519Only [ X25519Only, X25519AndMlKem ]

@@ -32,6 +32,7 @@ module User exposing
     , multipleDiscordProfileImages
     , multipleProfileImages
     , multipleSlackProfileImages
+    , oldPrivateKeyText
     , privateKeyForAccount
     , profileImage
     , profileImageHtml
@@ -71,6 +72,7 @@ import Codec exposing (Codec)
 import CustomEmoji exposing (CustomEmojiData)
 import Discord exposing (OptionalData(..))
 import DiscordUserData exposing (DiscordUserData, DiscordUserLoadingData)
+import E2eeKey
 import Effect.Time as Time
 import EmailAddress exposing (EmailAddress)
 import Emoji exposing (EmojiConfig, EmojiOrCustomEmoji(..), SkinTone)
@@ -102,7 +104,6 @@ import Ui.Font
 import UserAgent exposing (UserAgent)
 import UserColor exposing (UserColor)
 import UserSession exposing (DiscordFrontendUser, SlackFrontendUser, UserSession)
-import X25519
 
 
 missingName : String
@@ -146,7 +147,7 @@ type alias BackendUser =
     , muteSettings : MuteSettings.Model
     , -- The public half of the key this account encrypts to. The private half is only
       -- ever shown to the user once, when they generate it, and is never sent here.
-      publicKey : Maybe X25519.PublicKey
+      publicKey : Maybe E2eeKey.PublicKey
     , -- Whether the warning about losing your private key has been accepted. Kept on the
       -- account rather than per conversation so that it is only answered once.
       e2eeRisksAccepted : Bool
@@ -321,19 +322,19 @@ type alias FrontendCurrentUser =
     , availableStickers : SeqSet (Id StickerId)
     , availableCustomEmojis : SeqSet (Id CustomEmojiId)
     , muteSettings : MuteSettings.Model
-    , publicKey : Maybe X25519.PublicKey
+    , publicKey : Maybe E2eeKey.PublicKey
     , e2eeRisksAccepted : Bool
     , deleteAccountAt : Maybe Time.Posix
     }
 
 
-redactPrivateKeys : { a | publicKey : Maybe X25519.PublicKey } -> NonemptyString -> NonemptyString
+redactPrivateKeys : { a | publicKey : Maybe E2eeKey.PublicKey } -> NonemptyString -> NonemptyString
 redactPrivateKeys user text =
     case user.publicKey of
         Nothing ->
             text
 
-        Just _ ->
+        Just publicKey ->
             let
                 original : String
                 original =
@@ -343,9 +344,11 @@ redactPrivateKeys user text =
                 |> List.filter
                     (\word ->
                         String.endsWith "=" word
-                            && (case privateKeyForAccount word user of
-                                    Ok _ ->
-                                        True
+                            -- An old key from before ML-KEM is still this account's X25519
+                            -- half, so it's caught too.
+                            && (case E2eeKey.parse word of
+                                    Ok parsed ->
+                                        E2eeKey.publicKeyMatches parsed publicKey
 
                                     Err _ ->
                                         False
@@ -372,23 +375,32 @@ to be asked for again on another device or after a reload, which is the trade fo
 keeping it anywhere a script could read it.
 
 -}
-privateKeyForAccount : String -> { a | publicKey : Maybe X25519.PublicKey } -> Result String X25519.PrivateKey
+privateKeyForAccount : String -> { a | publicKey : Maybe E2eeKey.PublicKey } -> Result String E2eeKey.ParsedKey
 privateKeyForAccount text user =
     case user.publicKey of
         Nothing ->
             Err "This account doesn't have a key pair yet"
 
         Just publicKey ->
-            case X25519.privateKeyFromString (String.trim text) of
-                Ok privateKey ->
-                    if X25519.toPublicKey privateKey == publicKey then
-                        Ok privateKey
+            case E2eeKey.parse text of
+                Ok parsed ->
+                    case ( E2eeKey.publicKeyMatches parsed publicKey, parsed, publicKey ) of
+                        ( True, E2eeKey.LegacyKey _, E2eeKey.HybridPublicKey _ _ ) ->
+                            Err oldPrivateKeyText
 
-                    else
-                        Err "That isn't the private key for this account"
+                        ( True, _, _ ) ->
+                            Ok parsed
+
+                        ( False, _, _ ) ->
+                            Err "That isn't the private key for this account"
 
                 Err error ->
                     Err error
+
+
+oldPrivateKeyText : String
+oldPrivateKeyText =
+    "That's your old private key. When your account moved to post-quantum encryption you were given a longer one, which is the one needed now."
 
 
 linkDiscordDataCodec : Codec Discord.UserAuth
@@ -935,7 +947,7 @@ type alias FrontendUser =
     { name : PersonName
     , color : UserColor
     , icon : Maybe FileHash
-    , publicKey : Maybe X25519.PublicKey
+    , publicKey : Maybe E2eeKey.PublicKey
     }
 
 
@@ -1093,7 +1105,7 @@ backendToFrontend user =
 {-| Convert a BackendUser to a FrontendUser while only including data the current user has permission to see
 -}
 backendToFrontendForUser :
-    { a | name : PersonName, color : UserColor, icon : Maybe FileHash, publicKey : Maybe X25519.PublicKey }
+    { a | name : PersonName, color : UserColor, icon : Maybe FileHash, publicKey : Maybe E2eeKey.PublicKey }
     -> FrontendUser
 backendToFrontendForUser user =
     { name = user.name

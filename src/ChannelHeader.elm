@@ -22,6 +22,7 @@ import DmChannel
 import DmChannelId
 import Drawing exposing (Model(..))
 import Effect.Browser.Dom as Dom exposing (HtmlId)
+import Encryption
 import Game
 import Html.Attributes
 import Icons
@@ -35,7 +36,6 @@ import NonemptyDict
 import PersonName
 import Route exposing (ChannelRoute(..), DiscordChannelRoute(..), Route(..), ShowChannelSettings(..))
 import SeqDict exposing (SeqDict)
-import SeqSet
 import Thread
 import Types exposing (FrontendMsg_(..), LoadedFrontend, LoggedIn2)
 import Ui exposing (Element)
@@ -75,8 +75,8 @@ showDmSettingsRedDot otherUserId local loggedIn =
                 DmChannel.E2eeDisabled _ ->
                     False
 
-                DmChannel.E2eeEnabled _ ->
-                    not (SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice)
+                DmChannel.E2eeEnabled data ->
+                    not (Encryption.hasKey (DmChannel.currentKeyVersion data) otherUserId loggedIn.e2eeKeysOnThisDevice)
 
         Nothing ->
             False

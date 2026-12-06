@@ -59,15 +59,18 @@ const encryptedFallbackText = "Sent you an encrypted message";
 
 // Encrypts the way the encrypt-message branch of elm-pkg-js/stuff.js does: a fresh 12 byte
 // IV in front of the ciphertext, so decrypting needs nothing but the one blob.
-async function encryptText(key, text) {
+// Base64 of the key version byte (1 for the X25519 only key, 2 for the hybrid one), then
+// the IV and ciphertext, which is what Encryption.toBase64WithKeyVersion writes.
+async function encryptText(key, text, keyVersion = 1) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
 
     const cipherText = await crypto.subtle.encrypt(
         { name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(text));
 
-    const combined = new Uint8Array(iv.length + cipherText.byteLength);
-    combined.set(iv, 0);
-    combined.set(new Uint8Array(cipherText), iv.length);
+    const combined = new Uint8Array(1 + iv.length + cipherText.byteLength);
+    combined[0] = keyVersion;
+    combined.set(iv, 1);
+    combined.set(new Uint8Array(cipherText), 1 + iv.length);
 
     return Buffer.from(combined).toString("base64");
 }
@@ -635,10 +638,10 @@ async function run() {
     // notification too and the server forwards it. These check that a device holding the
     // conversation's key shows the line, and that every way of not holding it falls back
     // rather than showing the reader base64.
-    const encryptedNotification = async (key) => ({
+    const encryptedNotification = async (key, keyVersion = 1) => ({
         title: "Someone",
         body: encryptedFallbackText,
-        encrypted_body: await encryptText(key, notificationMessageText),
+        encrypted_body: await encryptText(key, notificationMessageText, keyVersion),
         sent_by: senderUserId,
         icon: "/cacheable/at-logo-no-background.png",
         data: "https://at-chat.example/"
@@ -655,6 +658,23 @@ async function run() {
 
         expectEqual(shown.length, 1, "the number of notifications shown");
         expectEqual(shown[0].title, "Someone", "the notification title");
+        expectEqual(shown[0].options.body, notificationMessageText, "the notification body");
+    });
+
+    await check("A push encrypted with the hybrid key is read with the hybrid key", async () => {
+        const key = await conversationKey(new Uint8Array(32).fill(9));
+        const notification = await encryptedNotification(key, 2);
+
+        databases.get("at-chat-e2ee").get("dm-keys").set(
+            senderUserId, await conversationKey(new Uint8Array(32).fill(4)));
+        databases.set("at-chat-e2ee-hybrid", new Map([["dm-keys", new Map([[senderUserId, key]])]]));
+
+        shown.length = 0;
+        await deliverPush(listeners, notification);
+
+        databases.delete("at-chat-e2ee-hybrid");
+
+        expectEqual(shown.length, 1, "the number of notifications shown");
         expectEqual(shown[0].options.body, notificationMessageText, "the notification body");
     });
 

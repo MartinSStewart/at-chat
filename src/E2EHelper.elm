@@ -136,8 +136,10 @@ import CssPixels exposing (CssPixels)
 import Dict
 import Discord
 import DiscordSync
+import DmChannel
 import Drawing
 import Duration
+import E2eeKey
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Lamdera as Lamdera exposing (SessionId)
 import Effect.Test as T exposing (DelayInMs, HttpRequest, HttpResponse(..), RequestedBy(..))
@@ -145,7 +147,7 @@ import Effect.Websocket as Websocket
 import EmailAddress exposing (EmailAddress)
 import Embed
 import Emoji exposing (EmojiOrCustomEmoji(..), SkinTone(..))
-import Encryption exposing (EncryptedData(..))
+import Encryption exposing (EncryptedData(..), KeyVersion(..))
 import Env
 import Expect
 import FileName
@@ -165,6 +167,7 @@ import Local exposing (ChangeId(..))
 import LocalState exposing (CallStatus(..))
 import LoginForm
 import Message
+import MlKem
 import MuteSettings
 import NonemptyDict
 import Pages.Admin
@@ -199,7 +202,6 @@ import UserColor
 import UserSession exposing (NotificationMode(..), ToBeFilledInByBackend(..))
 import VisibleMessages exposing (PageRequest(..))
 import WordSpellingGame
-import X25519
 
 
 domain : Url
@@ -230,6 +232,7 @@ startupDataJsonWithInset time userAgent safeAreaInsetTop isPwa =
         , ( "randomSeed", testRandomSeed time )
         , -- A browser in a test starts out with nothing stored.
           ( "e2eeKeys", Json.Encode.list Json.Encode.int [] )
+        , ( "e2eeHybridKeys", Json.Encode.list Json.Encode.int [] )
         ]
 
 
@@ -248,6 +251,10 @@ startupDataJsonWithE2eeKeys time userAgent e2eeKeys =
         , ( "timezone", testTimezone )
         , ( "randomSeed", testRandomSeed time )
         , ( "e2eeKeys", Json.Encode.list (\userId -> Json.Encode.int (Id.toInt userId)) e2eeKeys )
+
+        -- Both people in every test have post-quantum keys, so a device that kept a
+        -- conversation's key kept both of them.
+        , ( "e2eeHybridKeys", Json.Encode.list (\userId -> Json.Encode.int (Id.toInt userId)) e2eeKeys )
         ]
 
 
@@ -3071,6 +3078,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                 Local_SetE2eeRisksAccepted _ ->
                     False
 
+                Local_SetE2eeMlKem _ _ ->
+                    True
+
                 Local_AcceptE2ee _ _ _ ->
                     True
 
@@ -3432,6 +3442,12 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_DisableE2ee _ _ _ ->
                             True
 
+                        Types.Server_SetE2eeMlKem _ _ ->
+                            True
+
+                        Types.Server_EncryptedMessagesUpgraded _ _ ->
+                            True
+
         TwoFactorAuthenticationToFrontend _ ->
             False
 
@@ -3472,6 +3488,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
 
         PeerToPeerSendFileRequest _ _ ->
             True
+
+        MessagesToUpgradeResponse _ messages ->
+            not (List.isEmpty messages)
 
 
 allAttackerToBackendChanges : List ToBackend
@@ -3536,6 +3555,14 @@ allAttackerToBackendChanges =
         (NoThreadWithMessage (Id.fromInt 1))
         (Id.fromInt 1)
         (FileStatus.peerToPeerIdFromString "1")
+    , MessagesToUpgradeRequest { otherUserId = Id.fromInt 0 }
+    , UpgradedEncryptedMessagesRequest
+        { otherUserId = Id.fromInt 0 }
+        [ ( NoThreadWithMessage (Id.fromInt 0)
+          , Encryption.hash (EncryptedData X25519Only (Bytes.Encode.encode (Bytes.Encode.sequence [])))
+          , EncryptedData X25519AndMlKem (Bytes.Encode.encode (Bytes.Encode.sequence []))
+          )
+        ]
     , LogOutRequest sessionId0Hash
     , LogOutRequest sessionId1Hash
     , LogOutRequest sessionId2Hash
@@ -3800,6 +3827,7 @@ allAttackerLocalChanges =
     , Local_DeclineE2eeRequestAsInitiator { otherUserId = Broadcast.adminUserId }
     , Local_DeclineE2eeRequest { otherUserId = Broadcast.adminUserId }
     , Local_SetPublicKey attackerPublicKey EmptyPlaceholder
+    , Local_SetE2eeMlKem { otherUserId = Broadcast.adminUserId } attackerMlKemExchange
     , Local_EncryptOldMessages { otherUserId = Broadcast.adminUserId } []
     , Local_DisableE2ee { otherUserId = Broadcast.adminUserId } EmptyPlaceholder
     , Local_DecryptOldMessages { otherUserId = Broadcast.adminUserId } (Time.millisToPosix 0) []
@@ -3809,28 +3837,40 @@ allAttackerLocalChanges =
         startTime
         { otherUserId = Broadcast.adminUserId }
         SeqSet.empty
-        (EncryptedData (Bytes.Encode.encode (Bytes.Encode.sequence [])))
-        (EncryptedData (Bytes.Encode.encode (Bytes.Encode.sequence [])))
+        (EncryptedData X25519Only (Bytes.Encode.encode (Bytes.Encode.sequence [])))
+        (EncryptedData X25519Only (Bytes.Encode.encode (Bytes.Encode.sequence [])))
         (Message.NoThreadWithRepliedTo Message.NoReply)
     , Local_SendEncryptedEditMessage
         startTime
         { otherUserId = Broadcast.adminUserId }
         (NoThreadWithMessage (Id.fromInt 0))
         SeqSet.empty
-        (EncryptedData (Bytes.Encode.encode (Bytes.Encode.sequence [])))
+        (EncryptedData X25519Only (Bytes.Encode.encode (Bytes.Encode.sequence [])))
     ]
 
 
 {-| A public key for the attacker to try to plant on somebody else's account.
 -}
-attackerPublicKey : X25519.PublicKey
+attackerPublicKey : E2eeKey.PublicKey
 attackerPublicKey =
-    case X25519.privateKeyFromListInt (List.repeat 8 123456789) of
+    case E2eeKey.fromRandomWords (List.repeat 16 123456789) of
         Just privateKey ->
-            X25519.toPublicKey privateKey
+            E2eeKey.publicKey privateKey
 
         Nothing ->
-            Debug.todo "Eight words is enough for a private key"
+            Debug.todo "Sixteen words is enough for a private key"
+
+
+{-| An ML-KEM exchange for the attacker to try to put on somebody else's conversation.
+-}
+attackerMlKemExchange : DmChannel.MlKemExchange
+attackerMlKemExchange =
+    case MlKem.ciphertextFromList (List.repeat 1088 7) of
+        Just ciphertext ->
+            { ciphertext = ciphertext, encapsulatedBy = Id.fromInt 0, encapsulatedAt = Time.millisToPosix 0 }
+
+        Nothing ->
+            Debug.todo "1088 bytes is an ML-KEM-768 ciphertext"
 
 
 {-| Id of a private Discord channel in the Bot Test guild (705745250815311942).

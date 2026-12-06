@@ -12,6 +12,7 @@ import Dict
 import Discord
 import DiscordSync
 import Duration
+import E2eeKey
 import Effect.Lamdera as Lamdera exposing (SessionId)
 import Effect.Time as Time
 import EmailAddress exposing (EmailAddress)
@@ -763,24 +764,24 @@ against is the one that really pairs with it rather than one written down by han
 redactPrivateKeysTests : Test
 redactPrivateKeysTests =
     let
-        privateKey : X25519.PrivateKey
+        privateKey : E2eeKey.PrivateKey
         privateKey =
-            case X25519.privateKeyFromListInt (List.repeat 8 305419896) of
+            case E2eeKey.fromRandomWords (List.repeat 16 305419896) of
                 Just key ->
                     key
 
                 Nothing ->
-                    Debug.todo "Eight words is enough for a private key"
+                    Debug.todo "Sixteen words is enough for a private key"
 
         privateKeyText : String
         privateKeyText =
-            X25519.privateKeyToString privateKey
+            E2eeKey.toString privateKey
 
-        account : { publicKey : Maybe X25519.PublicKey }
+        account : { publicKey : Maybe E2eeKey.PublicKey }
         account =
-            { publicKey = Just (X25519.toPublicKey privateKey) }
+            { publicKey = Just (E2eeKey.publicKey privateKey) }
 
-        redact : { publicKey : Maybe X25519.PublicKey } -> String -> String
+        redact : { publicKey : Maybe E2eeKey.PublicKey } -> String -> String
         redact user text =
             case String.Nonempty.fromString text of
                 Just nonempty ->
@@ -816,18 +817,27 @@ redactPrivateKeysTests =
                 let
                     otherKey : String
                     otherKey =
-                        X25519.privateKeyFromListInt (List.repeat 8 987654321)
-                            |> Maybe.map X25519.privateKeyToString
+                        E2eeKey.fromRandomWords (List.repeat 16 987654321)
+                            |> Maybe.map E2eeKey.toString
                             |> Maybe.withDefault "no key"
                 in
                 redact account otherKey |> Expect.equal otherKey
+            )
+        , Test.test "the old key from before ML-KEM gives away the X25519 half, so it goes too"
+            (\_ ->
+                let
+                    oldKey : String
+                    oldKey =
+                        X25519.privateKeyToString (E2eeKey.x25519 privateKey)
+                in
+                redact account oldKey |> Expect.equal warning
             )
         , Test.test "the public key is fine to share"
             (\_ ->
                 let
                     publicKeyText : String
                     publicKeyText =
-                        X25519.toPublicKey privateKey |> X25519.publicKeyToString
+                        E2eeKey.x25519 privateKey |> X25519.toPublicKey |> X25519.publicKeyToString
                 in
                 redact account publicKeyText |> Expect.equal publicKeyText
             )

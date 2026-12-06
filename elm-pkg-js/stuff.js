@@ -24,9 +24,21 @@ function arrayBufferToBase64Url(buffer) {
 const e2eeDbName = "at-chat-e2ee";
 const e2eeStoreName = "dm-keys";
 
-function e2eeOpenDb() {
+// Conversation keys made from both X25519 and ML-KEM live in a database of their own, so a
+// conversation can have one of each while its messages are moved over to the hybrid key,
+// and so the old database didn't need a version bump. Key versions are the numbers Elm's
+// Encryption.keyVersionCodec writes.
+const e2eeHybridDbName = "at-chat-e2ee-hybrid";
+const e2eeKeyVersionX25519Only = 1;
+const e2eeKeyVersionX25519AndMlKem = 2;
+
+function e2eeDbNameFor(keyVersion) {
+    return keyVersion === e2eeKeyVersionX25519AndMlKem ? e2eeHybridDbName : e2eeDbName;
+}
+
+function e2eeOpenDb(dbName) {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(e2eeDbName, 1);
+        const request = indexedDB.open(dbName, 1);
         request.onupgradeneeded = () => {
             if (!request.result.objectStoreNames.contains(e2eeStoreName)) {
                 request.result.createObjectStore(e2eeStoreName);
@@ -37,8 +49,8 @@ function e2eeOpenDb() {
     });
 }
 
-function e2eeWithStore(mode, run) {
-    return e2eeOpenDb().then(db => new Promise((resolve, reject) => {
+function e2eeWithStore(keyVersion, mode, run) {
+    return e2eeOpenDb(e2eeDbNameFor(keyVersion)).then(db => new Promise((resolve, reject) => {
         const transaction = db.transaction(e2eeStoreName, mode);
         const request = run(transaction.objectStore(e2eeStoreName));
         request.onsuccess = () => resolve(request.result);
@@ -90,6 +102,7 @@ const e2eeToJsDecryptManyMessages = 3;
 const e2eeToJsEncryptManyMessages = 4;
 const e2eeToJsEncryptFile = 5;
 const e2eeToJsStoreFileKeys = 6;
+const e2eeToJsUpgradeMessages = 7;
 
 const e2eeFromJsSharedSecretStored = 0;
 const e2eeFromJsSharedSecretFailed = 1;
@@ -102,6 +115,8 @@ const e2eeFromJsManyMessagesEncrypted = 7;
 const e2eeFromJsManyMessagesEncryptFailed = 8;
 const e2eeFromJsFileEncrypted = 9;
 const e2eeFromJsFileEncryptFailed = 10;
+const e2eeFromJsMessagesUpgraded = 11;
+const e2eeFromJsMessagesUpgradeFailed = 12;
 
 function e2eeReadToJs(dataView) {
     if (dataView.byteLength < 3 || dataView.getUint8(0) !== e2eeSerializeVersion) { return null; }
@@ -111,7 +126,8 @@ function e2eeReadToJs(dataView) {
             return {
                 tag: "store-shared-secret",
                 otherUserId: dataView.getFloat64(3, false),
-                sharedSecret: e2eeReadBytesField(dataView, 11),
+                keyVersion: dataView.getUint32(11, false),
+                sharedSecret: e2eeReadBytesField(dataView, 15),
             };
 
         case e2eeToJsEncryptMessage:
@@ -119,8 +135,9 @@ function e2eeReadToJs(dataView) {
                 tag: "encrypt-message",
                 requestId: dataView.getFloat64(3, false),
                 otherUserId: dataView.getFloat64(11, false),
+                keyVersion: dataView.getUint32(19, false),
                 data: new Uint8Array(
-                    dataView.buffer, dataView.byteOffset + 19, dataView.byteLength - 19),
+                    dataView.buffer, dataView.byteOffset + 23, dataView.byteLength - 23),
             };
 
         case e2eeToJsDecryptMessage:
@@ -128,22 +145,25 @@ function e2eeReadToJs(dataView) {
                 tag: "decrypt-message",
                 requestId: dataView.getFloat64(3, false),
                 otherUserId: dataView.getFloat64(11, false),
-                data: e2eeReadBytesField(dataView, 19),
+                data: e2eeReadEncryptedData(dataView, 19),
             };
 
-        case e2eeToJsDecryptManyMessages: {
+        case e2eeToJsDecryptManyMessages:
+        case e2eeToJsUpgradeMessages: {
             const count = dataView.getUint32(19, false);
             const messages = [];
             let offset = 23;
 
             for (let i = 0; i < count; i++) {
-                const message = e2eeReadBytesField(dataView, offset);
+                const message = e2eeReadEncryptedData(dataView, offset);
                 messages.push(message);
-                offset += 4 + message.length;
+                offset += 8 + message.bytes.length;
             }
 
             return {
-                tag: "decrypt-many-messages",
+                tag: dataView.getUint16(1, false) === e2eeToJsUpgradeMessages
+                    ? "upgrade-messages"
+                    : "decrypt-many-messages",
                 requestId: dataView.getFloat64(3, false),
                 otherUserId: dataView.getFloat64(11, false),
                 data: messages,
@@ -151,9 +171,9 @@ function e2eeReadToJs(dataView) {
         }
 
         case e2eeToJsEncryptManyMessages: {
-            const count = dataView.getUint32(19, false);
+            const count = dataView.getUint32(23, false);
             const messages = [];
-            let offset = 23;
+            let offset = 27;
 
             for (let i = 0; i < count; i++) {
                 const message = e2eeReadBytesField(dataView, offset);
@@ -165,6 +185,7 @@ function e2eeReadToJs(dataView) {
                 tag: "encrypt-many-messages",
                 requestId: dataView.getFloat64(3, false),
                 otherUserId: dataView.getFloat64(11, false),
+                keyVersion: dataView.getUint32(19, false),
                 data: messages,
             };
         }
@@ -213,11 +234,32 @@ function e2eeReadBytesField(dataView, offset) {
         dataView.getUint32(offset, false));
 }
 
-function e2eeIdMessage(variant, id) {
-    const out = new DataView(new ArrayBuffer(11));
+// A key version followed by the ciphertext, which is how Elm's Encryption.encryptedDataCodec
+// writes an EncryptedData.
+function e2eeReadEncryptedData(dataView, offset) {
+    return {
+        keyVersion: dataView.getUint32(offset, false),
+        bytes: e2eeReadBytesField(dataView, offset + 4),
+    };
+}
+
+function e2eeEncryptedDataSize(encrypted) {
+    return 8 + encrypted.bytes.length;
+}
+
+function e2eeWriteEncryptedData(out, offset, encrypted) {
+    out.setUint32(offset, encrypted.keyVersion, false);
+    out.setUint32(offset + 4, encrypted.bytes.length, false);
+    new Uint8Array(out.buffer).set(encrypted.bytes, offset + 8);
+    return offset + 8 + encrypted.bytes.length;
+}
+
+function e2eeSharedSecretStoredMessage(otherUserId, keyVersion) {
+    const out = new DataView(new ArrayBuffer(15));
     out.setUint8(0, e2eeSerializeVersion);
-    out.setUint16(1, variant, false);
-    out.setFloat64(3, id, false);
+    out.setUint16(1, e2eeFromJsSharedSecretStored, false);
+    out.setFloat64(3, otherUserId, false);
+    out.setUint32(11, keyVersion, false);
     return out;
 }
 
@@ -232,13 +274,12 @@ function e2eeIdAndTextMessage(variant, id, text) {
     return out;
 }
 
-function e2eeMessageEncryptedMessage(requestId, bytes) {
-    const out = new DataView(new ArrayBuffer(15 + bytes.length));
+function e2eeMessageEncryptedMessage(requestId, encrypted) {
+    const out = new DataView(new ArrayBuffer(11 + e2eeEncryptedDataSize(encrypted)));
     out.setUint8(0, e2eeSerializeVersion);
     out.setUint16(1, e2eeFromJsMessageEncrypted, false);
     out.setFloat64(3, requestId, false);
-    out.setUint32(11, bytes.length, false);
-    new Uint8Array(out.buffer).set(bytes, 15);
+    e2eeWriteEncryptedData(out, 11, encrypted);
     return out;
 }
 
@@ -273,24 +314,66 @@ function e2eeManyMessagesDecryptedMessage(requestId, results) {
     return out;
 }
 
-function e2eeManyMessagesEncryptedMessage(requestId, cipherTexts) {
-    const size = 11 + 4 + cipherTexts.reduce((n, c) => n + 4 + c.length, 0);
+function e2eeManyMessagesEncryptedMessage(requestId, encrypted) {
+    const size = 11 + 4 + encrypted.reduce((n, e) => n + e2eeEncryptedDataSize(e), 0);
     const out = new DataView(new ArrayBuffer(size));
     out.setUint8(0, e2eeSerializeVersion);
     out.setUint16(1, e2eeFromJsManyMessagesEncrypted, false);
     out.setFloat64(3, requestId, false);
-    out.setUint32(11, cipherTexts.length, false);
+    out.setUint32(11, encrypted.length, false);
 
     let offset = 15;
 
-    for (const cipherText of cipherTexts) {
-        out.setUint32(offset, cipherText.length, false);
-        offset += 4;
-        new Uint8Array(out.buffer).set(cipherText, offset);
-        offset += cipherText.length;
+    for (const item of encrypted) {
+        offset = e2eeWriteEncryptedData(out, offset, item);
     }
 
     return out;
+}
+
+// Each result is a Result () EncryptedData: a variant tag of 0 for one that couldn't be
+// decrypted, or 1 followed by the message encrypted again with the hybrid key.
+function e2eeMessagesUpgradedMessage(requestId, results) {
+    const size = 11 + 4 + results.reduce(
+        (n, result) => n + 2 + (result === null ? 0 : e2eeEncryptedDataSize(result)), 0);
+    const out = new DataView(new ArrayBuffer(size));
+    out.setUint8(0, e2eeSerializeVersion);
+    out.setUint16(1, e2eeFromJsMessagesUpgraded, false);
+    out.setFloat64(3, requestId, false);
+    out.setUint32(11, results.length, false);
+
+    let offset = 15;
+
+    for (const result of results) {
+        out.setUint16(offset, result === null ? 0 : 1, false);
+        offset += 2;
+
+        if (result !== null) {
+            offset = e2eeWriteEncryptedData(out, offset, result);
+        }
+    }
+
+    return out;
+}
+
+async function e2eeEncrypt(key, bytes) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipherText = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, bytes);
+    const combined = new Uint8Array(iv.length + cipherText.byteLength);
+    combined.set(iv, 0);
+    combined.set(new Uint8Array(cipherText), iv.length);
+    return combined;
+}
+
+// Looks keys up for each key version at most once, since a batch can mix the two.
+function e2eeKeyLookup(otherUserId) {
+    const keys = {};
+    return (keyVersion) => {
+        if (!(keyVersion in keys)) {
+            keys[keyVersion] = e2eeWithStore(keyVersion, "readonly", store => store.get(otherUserId));
+        }
+        return keys[keyVersion];
+    };
 }
 
 // The size and duration Elm reads back as a MeasuredFile (see FileStatus.elm). A Maybe is
@@ -484,12 +567,12 @@ function e2eeMessageDecryptFailedMessage(requestId) {
     return out;
 }
 
-// The ids of every conversation this browser holds a key for. Sent along with the rest of
-// the startup data so that Elm knows from the first render which conversations still need
-// a private key typed in, without having to ask and wait.
-async function e2eeStoredKeyIds() {
+// The ids of every conversation this browser holds a key of the given version for. Sent
+// along with the rest of the startup data so that Elm knows from the first render which
+// conversations still need a private key typed in, without having to ask and wait.
+async function e2eeStoredKeyIds(keyVersion) {
     try {
-        return await e2eeWithStore("readonly", store => store.getAllKeys());
+        return await e2eeWithStore(keyVersion, "readonly", store => store.getAllKeys());
     } catch (e) {
         return [];
     }
@@ -526,7 +609,7 @@ async function clearBrowserStorage(indexedDbApi, cacheStorage) {
         ? (await indexedDbApi.databases()).map((database) => database.name)
         : [];
 
-    const names = new Set([e2eeDbName, fileKeyDbName, logDbName].concat(listed));
+    const names = new Set([e2eeDbName, e2eeHybridDbName, fileKeyDbName, logDbName].concat(listed));
 
     await Promise.all(
         Array.from(names)
@@ -1102,7 +1185,8 @@ exports.init = async function init(app)
             devicePixelRatio: window.devicePixelRatio || 1,
             timezone: zone,
             randomSeed: Array.from(crypto.getRandomValues(new Uint32Array(32))),
-            e2eeKeys: await e2eeStoredKeyIds()
+            e2eeKeys: await e2eeStoredKeyIds(e2eeKeyVersionX25519Only),
+            e2eeHybridKeys: await e2eeStoredKeyIds(e2eeKeyVersionX25519AndMlKem)
         });
     }
 
@@ -1259,8 +1343,10 @@ exports.init = async function init(app)
 
         try {
             if (message.tag === "store-shared-secret") {
-                // The raw X25519 output is not a key, it is a number both sides happen to
-                // agree on, so it goes through HKDF before anything encrypts with it.
+                // The raw key agreement output is not a key, it is a number both sides happen
+                // to agree on, so it goes through HKDF before anything encrypts with it. The
+                // hybrid secret Elm sends is already a hash (see E2eeKey.hybridDmSecret), but
+                // goes through the same step so that both versions are made the same way.
                 const hkdfKey = await crypto.subtle.importKey(
                     "raw", message.sharedSecret, "HKDF", false, ["deriveKey"]);
 
@@ -1268,20 +1354,24 @@ exports.init = async function init(app)
                     { name: "HKDF"
                     , hash: "SHA-256"
                     , salt: new Uint8Array(32)
-                    , info: new TextEncoder().encode("at-chat dm e2ee v1")
+                    , info: new TextEncoder().encode(
+                        message.keyVersion === e2eeKeyVersionX25519AndMlKem
+                            ? "at-chat dm e2ee v2"
+                            : "at-chat dm e2ee v1")
                     },
                     hkdfKey,
                     { name: "AES-GCM", length: 256 },
                     false, // not exportable, which is why it is safe to keep around
                     ["encrypt", "decrypt"]);
 
-                await e2eeWithStore("readwrite", store => store.put(aesKey, message.otherUserId));
+                await e2eeWithStore(
+                    message.keyVersion, "readwrite", store => store.put(aesKey, message.otherUserId));
                 app.ports.encryption_from_js.send(
-                    e2eeIdMessage(e2eeFromJsSharedSecretStored, message.otherUserId));
+                    e2eeSharedSecretStoredMessage(message.otherUserId, message.keyVersion));
 
             } else if (message.tag === "encrypt-message") {
                 const key = await e2eeWithStore(
-                    "readonly", store => store.get(message.otherUserId));
+                    message.keyVersion, "readonly", store => store.get(message.otherUserId));
 
                 if (!key) {
                     app.ports.encryption_from_js.send(
@@ -1294,20 +1384,14 @@ exports.init = async function init(app)
 
                 // A fresh IV every message, prepended to the ciphertext so that decrypting
                 // only needs the one blob.
-                const iv = crypto.getRandomValues(new Uint8Array(12));
-                const cipherText = await crypto.subtle.encrypt(
-                    { name: "AES-GCM", iv: iv }, key, message.data);
-
-                const combined = new Uint8Array(iv.length + cipherText.byteLength);
-                combined.set(iv, 0);
-                combined.set(new Uint8Array(cipherText), iv.length);
-
                 app.ports.encryption_from_js.send(
-                    e2eeMessageEncryptedMessage(message.requestId, combined));
+                    e2eeMessageEncryptedMessage(
+                        message.requestId,
+                        { keyVersion: message.keyVersion, bytes: await e2eeEncrypt(key, message.data) }));
 
             } else if (message.tag === "decrypt-message") {
                 const key = await e2eeWithStore(
-                    "readonly", store => store.get(message.otherUserId));
+                    message.data.keyVersion, "readonly", store => store.get(message.otherUserId));
 
                 if (!key) {
                     app.ports.encryption_from_js.send(
@@ -1316,23 +1400,25 @@ exports.init = async function init(app)
                 }
 
                 const plainText = await crypto.subtle.decrypt(
-                    { name: "AES-GCM", iv: message.data.slice(0, 12) },
+                    { name: "AES-GCM", iv: message.data.bytes.slice(0, 12) },
                     key,
-                    message.data.slice(12));
+                    message.data.bytes.slice(12));
 
                 app.ports.encryption_from_js.send(
                     e2eeMessageDecryptedMessage(message.requestId, new Uint8Array(plainText)));
 
             } else if (message.tag === "decrypt-many-messages") {
-                const key = await e2eeWithStore(
-                    "readonly", store => store.get(message.otherUserId));
+                const keyFor = e2eeKeyLookup(message.otherUserId);
 
-                const results = await Promise.all(message.data.map(async (bytes) => {
-                    if (!key) { return null; }
-
+                const results = await Promise.all(message.data.map(async (encrypted) => {
                     try {
+                        const key = await keyFor(encrypted.keyVersion);
+                        if (!key) { return null; }
+
                         const plainText = await crypto.subtle.decrypt(
-                            { name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+                            { name: "AES-GCM", iv: encrypted.bytes.slice(0, 12) },
+                            key,
+                            encrypted.bytes.slice(12));
                         return new Uint8Array(plainText);
                     } catch (e) {
                         return null;
@@ -1344,7 +1430,7 @@ exports.init = async function init(app)
 
             } else if (message.tag === "encrypt-many-messages") {
                 const key = await e2eeWithStore(
-                    "readonly", store => store.get(message.otherUserId));
+                    message.keyVersion, "readonly", store => store.get(message.otherUserId));
 
                 if (!key) {
                     app.ports.encryption_from_js.send(
@@ -1355,20 +1441,48 @@ exports.init = async function init(app)
                     return;
                 }
 
-                const results = await Promise.all(message.data.map(async (bytes) => {
-                    const iv = crypto.getRandomValues(new Uint8Array(12));
-                    const cipherText = await crypto.subtle.encrypt(
-                        { name: "AES-GCM", iv: iv }, key, bytes);
-
-                    const combined = new Uint8Array(iv.length + cipherText.byteLength);
-                    combined.set(iv, 0);
-                    combined.set(new Uint8Array(cipherText), iv.length);
-
-                    return combined;
-                }));
+                const results = await Promise.all(message.data.map(async (bytes) =>
+                    ({ keyVersion: message.keyVersion, bytes: await e2eeEncrypt(key, bytes) })));
 
                 app.ports.encryption_from_js.send(
                     e2eeManyMessagesEncryptedMessage(message.requestId, results));
+
+            } else if (message.tag === "upgrade-messages") {
+                const keyFor = e2eeKeyLookup(message.otherUserId);
+                const hybridKey = await keyFor(e2eeKeyVersionX25519AndMlKem);
+
+                if (!hybridKey) {
+                    app.ports.encryption_from_js.send(
+                        e2eeIdAndTextMessage(
+                            e2eeFromJsMessagesUpgradeFailed,
+                            message.requestId,
+                            "No hybrid encryption key is stored on this device for that conversation"));
+                    return;
+                }
+
+                // The plain text stays in here rather than going back to Elm, which only
+                // needs the new ciphertext to send to the server.
+                const results = await Promise.all(message.data.map(async (encrypted) => {
+                    try {
+                        const key = await keyFor(encrypted.keyVersion);
+                        if (!key) { return null; }
+
+                        const plainText = await crypto.subtle.decrypt(
+                            { name: "AES-GCM", iv: encrypted.bytes.slice(0, 12) },
+                            key,
+                            encrypted.bytes.slice(12));
+
+                        return {
+                            keyVersion: e2eeKeyVersionX25519AndMlKem,
+                            bytes: await e2eeEncrypt(hybridKey, new Uint8Array(plainText)),
+                        };
+                    } catch (e) {
+                        return null;
+                    }
+                }));
+
+                app.ports.encryption_from_js.send(
+                    e2eeMessagesUpgradedMessage(message.requestId, results));
 
             } else if (message.tag === "encrypt-file") {
                 // A key of its own for each file. It is exportable because it has to travel
@@ -1442,6 +1556,10 @@ exports.init = async function init(app)
                 app.ports.encryption_from_js.send(
                     e2eeIdAndTextMessage(
                         e2eeFromJsManyMessagesEncryptFailed, message.requestId, e.toString()));
+            } else if (message.tag === "upgrade-messages") {
+                app.ports.encryption_from_js.send(
+                    e2eeIdAndTextMessage(
+                        e2eeFromJsMessagesUpgradeFailed, message.requestId, e.toString()));
             } else if (message.tag === "encrypt-file") {
                 app.ports.encryption_from_js.send(
                     e2eeIdAndTextMessage(

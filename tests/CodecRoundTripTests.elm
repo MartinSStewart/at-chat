@@ -84,12 +84,16 @@ portWireFormatTests =
           test "A batch frames a message the way encrypting one on its own does" <|
             \_ ->
                 Encryption.ToJs_EncryptNewMessage
-                    { requestId = Id.fromInt 7, otherUserId = Id.fromInt 3, data = shortMessage }
+                    { requestId = Id.fromInt 7
+                    , otherUserId = Id.fromInt 3
+                    , keyVersion = Encryption.X25519AndMlKem
+                    , data = shortMessage
+                    }
                     |> Serialize.encodeToBytes (Encryption.toJsCodec Message.contentAndEmbedsCodec)
                     |> toByteList
-                    -- The version, the variant tag and the two ids, which stuff.js reads the
-                    -- message out from behind.
-                    |> List.drop 19
+                    -- The version, the variant tag, the two ids and the key version, which
+                    -- stuff.js reads the message out from behind.
+                    |> List.drop 23
                     |> Expect.equal
                         (Serialize.encodeToBytesWithoutVersion Message.contentAndEmbedsCodec shortMessage
                             |> toByteList
@@ -103,6 +107,7 @@ portWireFormatTests =
                 Encryption.ToJs_EncryptManyMessages
                     { requestId = Id.fromInt 7
                     , otherUserId = Id.fromInt 3
+                    , keyVersion = Encryption.X25519AndMlKem
                     , data =
                         [ Serialize.encodeToBytesWithoutVersion Message.contentAndEmbedsCodec shortMessage ]
                     }
@@ -115,6 +120,26 @@ portWireFormatTests =
                     |> Serialize.encodeToBytes (Encryption.fromJsCodec Message.contentAndEmbedsCodec)
                     |> toByteList
                     |> Expect.equal batchAnswerBytes
+        , -- stuff.js reads each message's key version to know which key opens it, and
+          -- writes the hybrid key's version on what it hands back.
+          test "A batch of messages handed over to be moved onto the hybrid key" <|
+            \_ ->
+                Encryption.ToJs_UpgradeMessages
+                    { requestId = Id.fromInt 7
+                    , otherUserId = Id.fromInt 3
+                    , data = [ Encryption.encryptedData Encryption.X25519Only (byteList [ 187 ]) ]
+                    }
+                    |> Serialize.encodeToBytes (Encryption.toJsCodec Serialize.unit)
+                    |> toByteList
+                    |> Expect.equal upgradeRequestBytes
+        , test "A batch of messages handed back on the hybrid key" <|
+            \_ ->
+                Encryption.FromJs_MessagesUpgraded
+                    (Id.fromInt 7)
+                    [ Ok (Encryption.encryptedData Encryption.X25519AndMlKem (byteList [ 204 ])), Err () ]
+                    |> Serialize.encodeToBytes (Encryption.fromJsCodec Serialize.unit)
+                    |> toByteList
+                    |> Expect.equal upgradeAnswerBytes
         , -- The request stuff.js reads the file and its type back out of.
           test "A file handed over to be encrypted" <|
             \_ ->
@@ -137,16 +162,32 @@ hasBytes expected fromJs =
         |> Expect.equal expected
 
 
-{-| Request id 7, conversation with user 3, one message reading "hi".
+{-| Request id 7, conversation with user 3, the hybrid key, one message reading "hi".
 -}
 batchRequestBytes : List Int
 batchRequestBytes =
-    [ 1, 0, 4, 64, 28, 0, 0, 0, 0, 0, 0, 64, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 25, 0, 0, 0, 1, 0, 0, 0, 104, 0, 0, 0, 1, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+    [ 1, 0, 4, 64, 28, 0, 0, 0, 0, 0, 0, 64, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 25, 0, 0, 0, 1, 0, 0, 0, 104, 0, 0, 0, 1, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
 
 
 batchAnswerBytes : List Int
 batchAnswerBytes =
     [ 1, 0, 6, 64, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 104, 0, 0, 0, 1, 105, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+
+{-| Request id 7, conversation with user 3, one message on the X25519 only key whose
+ciphertext is the single byte 187.
+-}
+upgradeRequestBytes : List Int
+upgradeRequestBytes =
+    [ 1, 0, 7, 64, 28, 0, 0, 0, 0, 0, 0, 64, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 187 ]
+
+
+{-| Request id 7, the message moved onto the hybrid key as the single byte 204, then one
+that couldn't be.
+-}
+upgradeAnswerBytes : List Int
+upgradeAnswerBytes =
+    [ 1, 0, 11, 64, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 204, 0, 0 ]
 
 
 shortMessage : Message.MessageContent (Id.Id Id.UserId) (Id.Id Id.ChannelId)

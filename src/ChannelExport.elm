@@ -47,9 +47,11 @@ import Go
 import Id exposing (ChannelId, ChannelMessageId, Id, ThreadMessageId, UserId)
 import IdArray exposing (IdArray)
 import Json.Decode
+import Json.Encode
 import List.Nonempty exposing (Nonempty)
 import LocalState exposing (BackendChannel, ChannelStatus, DiscordBackendChannel)
 import Message exposing (GameType, Message, UserTextMessageDrawings)
+import MlKem
 import NonemptyDict exposing (NonemptyDict)
 import NonemptySet exposing (NonemptySet)
 import OneOrGreater exposing (OneOrGreater)
@@ -711,19 +713,50 @@ coordCodec =
     Codec.tuple CodecExtra.quantityInt CodecExtra.quantityInt
 
 
+{-| A plain base64 string for a message encrypted with the X25519 only key, which is what
+every export looked like before the hybrid key was added, and an object naming the key
+version otherwise.
+-}
 encryptedDataCodec : Codec (Encryption.EncryptedData a)
 encryptedDataCodec =
-    Codec.andThen
-        (\text ->
-            case Base64.toBytes text of
-                Just bytes ->
-                    Codec.succeed (Encryption.encryptedData bytes)
+    Codec.build
+        (\data ->
+            case Encryption.keyVersion data of
+                Encryption.X25519Only ->
+                    Json.Encode.string (Encryption.toBase64 data)
 
-                Nothing ->
-                    Codec.fail "Not valid base64"
+                Encryption.X25519AndMlKem ->
+                    Json.Encode.object
+                        [ ( "keyVersion", Json.Encode.int 2 )
+                        , ( "data", Json.Encode.string (Encryption.toBase64 data) )
+                        ]
         )
-        Encryption.toBase64
-        Codec.string
+        (Json.Decode.oneOf
+            [ Json.Decode.string |> Json.Decode.andThen (decodeBase64 Encryption.X25519Only)
+            , Json.Decode.map2
+                Tuple.pair
+                (Json.Decode.field "keyVersion" Json.Decode.int)
+                (Json.Decode.field "data" Json.Decode.string)
+                |> Json.Decode.andThen
+                    (\( version, text ) ->
+                        if version == 2 then
+                            decodeBase64 Encryption.X25519AndMlKem text
+
+                        else
+                            Json.Decode.fail "Unknown key version"
+                    )
+            ]
+        )
+
+
+decodeBase64 : Encryption.KeyVersion -> String -> Json.Decode.Decoder (Encryption.EncryptedData a)
+decodeBase64 version text =
+    case Base64.toBytes text of
+        Just bytes ->
+            Json.Decode.succeed (Encryption.encryptedData version bytes)
+
+        Nothing ->
+            Json.Decode.fail "Not valid base64"
 
 
 bytesCodec : Codec Bytes.Bytes
@@ -1134,10 +1167,39 @@ sessionIdHashCodec =
 
 e2eeEnabledDataCodec : Codec DmChannel.E2eeEnabledData
 e2eeEnabledDataCodec =
-    Codec.object (\enabledAt requestedBy -> { enabledAt = enabledAt, requestedBy = requestedBy })
+    Codec.object
+        (\enabledAt requestedBy mlKem -> { enabledAt = enabledAt, requestedBy = requestedBy, mlKem = mlKem })
         |> Codec.field "enabledAt" .enabledAt CodecExtra.time
         |> Codec.field "requestedBy" .requestedBy (Codec.tuple idCodec sessionIdHashCodec)
+        |> Codec.maybeField "mlKem" .mlKem mlKemExchangeCodec
         |> Codec.buildObject
+
+
+mlKemExchangeCodec : Codec DmChannel.MlKemExchange
+mlKemExchangeCodec =
+    Codec.object
+        (\ciphertext encapsulatedBy encapsulatedAt ->
+            { ciphertext = ciphertext, encapsulatedBy = encapsulatedBy, encapsulatedAt = encapsulatedAt }
+        )
+        |> Codec.field "ciphertext" .ciphertext mlKemCiphertextCodec
+        |> Codec.field "encapsulatedBy" .encapsulatedBy idCodec
+        |> Codec.field "encapsulatedAt" .encapsulatedAt CodecExtra.time
+        |> Codec.buildObject
+
+
+mlKemCiphertextCodec : Codec MlKem.Ciphertext
+mlKemCiphertextCodec =
+    Codec.andThen
+        (\list ->
+            case MlKem.ciphertextFromList list of
+                Just ciphertext ->
+                    Codec.succeed ciphertext
+
+                Nothing ->
+                    Codec.fail "Not an ML-KEM-768 ciphertext"
+        )
+        MlKem.ciphertextToList
+        (Codec.list Codec.int)
 
 
 overwriteCodec : Codec Discord.Overwrite

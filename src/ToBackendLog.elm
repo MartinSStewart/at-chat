@@ -28,6 +28,8 @@ type ToBackendLog
     | ToBackendLog_GetPublicGoMatchRequest
     | ToBackendLog_ExportChannelRequest
     | ToBackendLog_ImportChannelRequest
+    | ToBackendLog_MessagesToUpgradeRequest
+    | ToBackendLog_UpgradedEncryptedMessagesRequest
     | ToBackendLog_SharePeerToPeerFileRequest
     | ToBackendLog_PeerToPeerDownloadRequest
     | ToBackendLog_Local_Invalid
@@ -109,6 +111,7 @@ type ToBackendLog
     | ToBackendLog_Local_DisableE2ee
     | ToBackendLog_Local_DecryptOldMessages
     | ToBackendLog_Local_SetE2eeRisksAccepted
+    | ToBackendLog_Local_SetE2eeMlKem
     | ToBackendLog_Local_AcceptE2ee
     | ToBackendLog_Local_SendEncryptedMessage
     | ToBackendLog_Local_SendEncryptedEditMessage
@@ -173,6 +176,12 @@ toBackendLogToString log =
 
         ToBackendLog_ImportChannelRequest ->
             "ImportChannelRequest"
+
+        ToBackendLog_MessagesToUpgradeRequest ->
+            "MessagesToUpgradeRequest"
+
+        ToBackendLog_UpgradedEncryptedMessagesRequest ->
+            "UpgradedEncryptedMessagesRequest"
 
         ToBackendLog_SharePeerToPeerFileRequest ->
             "SharePeerToPeerFileRequest"
@@ -416,6 +425,9 @@ toBackendLogToString log =
 
         ToBackendLog_Local_SetE2eeRisksAccepted ->
             "Local_SetE2eeRisksAccepted"
+
+        ToBackendLog_Local_SetE2eeMlKem ->
+            "Local_SetE2eeMlKem"
 
         ToBackendLog_Local_AcceptE2ee ->
             "Local_AcceptE2ee"

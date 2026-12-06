@@ -22,6 +22,7 @@ import Discord
 import DmChannel
 import DmChannelId
 import E2EHelper exposing (BackendModel2)
+import E2eeKey
 import Effect.Browser.Dom as Dom
 import Effect.Lamdera exposing (ClientId)
 import Effect.Test as T
@@ -34,6 +35,7 @@ import Html.Attributes
 import Id exposing (ChannelId, CustomEmojiId, Id, StickerId, UserId)
 import IdArray
 import Json.Encode
+import Local
 import Message exposing (MessageContent)
 import NonemptyDict
 import RichText
@@ -44,6 +46,8 @@ import Sticker
 import Test.Html.Query
 import Test.Html.Selector
 import Types exposing (BackendMsg, FrontendModel, FrontendMsg, ToBackend, ToFrontend)
+import User
+import UserSession
 import VisibleMessages
 import X25519
 
@@ -310,6 +314,11 @@ tests config =
                                 , user.input 100 (Dom.id "guild_e2eePrivateKey") userPrivateKey
                                 , respondToSharedSecretStored user Broadcast.adminUserId
 
+                                -- Accepting also makes the conversation's ML-KEM exchange,
+                                -- and the hybrid key is only stored once the server has it.
+                                , T.checkBackend 100 checkDmHasMlKemExchange
+                                , T.checkState 100 (checkHybridSecretAskedFor user Broadcast.adminUserId)
+
                                 -- Accepting reaches the other side, but the private key
                                 -- was never kept, so that side has to be asked for it too.
                                 , admin.checkView
@@ -350,6 +359,7 @@ tests config =
                                 , respondToMessageEncrypted admin
                                 , T.checkBackend 100 (checkEncryptedMessageStored "Hello in secret")
                                 , T.checkBackend 100 (checkEncryptedMessageCount 1)
+                                , T.checkBackend 100 (checkEncryptedMessagesOnKey Encryption.X25519AndMlKem)
 
                                 -- Without a key on this device the message is not sent,
                                 -- and the draft is put back so nothing is lost.
@@ -469,6 +479,157 @@ tests config =
                                 ]
                             )
                         ]
+                    )
+                ]
+            )
+        ]
+    , E2EHelper.startTest
+        "Messages encrypted before the ML-KEM exchange are moved onto the hybrid key"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.desktopWindow
+            (\admin user ->
+                [ E2EHelper.openDm admin 100 "2"
+                , E2EHelper.openDm user 100 "0"
+                , E2EHelper.writeMessage admin 100 writtenByAdmin
+                , E2EHelper.writeMessage user 100 writtenByUser
+                , admin.click 100 (Dom.id "guild_showMembers")
+                , admin.click 100 (Dom.id "guild_e2eeSection")
+                , admin.click 100 (Dom.id "guild_e2eeAcceptRisks")
+                , addPrivateKeyToAccount admin
+                    (\_ ->
+                        [ admin.click 100 (Dom.id "guild_enableE2ee")
+                        , user.click 100 (Dom.id "guild_showMembers")
+                        , user.click 100 (Dom.id "guild_e2eeAcceptRisks")
+                        , addPrivateKeyToAccount user
+                            (\userPrivateKey ->
+                                [ user.input 100 (Dom.id "guild_e2eePrivateKey") userPrivateKey
+                                , respondToSharedSecretStored user Broadcast.adminUserId
+
+                                -- What was in the clear goes over on the X25519 only key,
+                                -- since that's the one that's sure to be stored by then.
+                                , respondToManyMessagesEncrypted user
+                                , T.checkBackend 100 (checkEncryptedMessageCount 2)
+                                , T.checkBackend 100 (checkEncryptedMessagesOnKey Encryption.X25519Only)
+                                , T.checkBackend 100 checkDmHasMlKemExchange
+
+                                -- The hybrid key is stored by now, so once the server has
+                                -- them it hands back what's still on the old key, and the
+                                -- browser moves it across.
+                                , respondToMessagesUpgraded user
+                                , T.checkBackend 100 (checkEncryptedMessagesOnKey Encryption.X25519AndMlKem)
+                                , T.checkBackend 100 (checkEncryptedMessageCount 2)
+                                , T.checkBackend 100 (checkEncryptedMessageStored writtenByAdmin)
+                                , T.checkBackend 100 (checkEncryptedMessageStored writtenByUser)
+                                , T.checkBackend 100 (checkNoPlainTextReachedTheServer writtenByAdmin)
+
+                                -- Nothing's left, so the browser isn't asked again.
+                                , T.checkState 100 (checkUpgradeRequestCount user 1)
+
+                                -- The text was already on screen and stays there, with
+                                -- nothing decrypted a second time.
+                                , user.click 100 (Dom.id "guild_hideMembers")
+                                , user.checkView
+                                    100
+                                    (Test.Html.Query.has
+                                        [ Test.Html.Selector.text writtenByAdmin
+                                        , Test.Html.Selector.text writtenByUser
+                                        ]
+                                    )
+
+                                -- New messages use the hybrid key straight away.
+                                , writeEncryptedMessage user 100 "After the exchange"
+                                , T.checkBackend 100 (checkEncryptedMessageStored "After the exchange")
+                                , T.checkBackend 100 (checkEncryptedMessagesOnKey Encryption.X25519AndMlKem)
+                                ]
+                            )
+                        ]
+                    )
+                ]
+            )
+        ]
+    , E2EHelper.startTest
+        "A private key from before ML-KEM gets an ML-KEM half when it's typed in"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.desktopWindow
+            (\admin user ->
+                [ E2EHelper.openDm admin 100 "2"
+                , E2EHelper.openDm user 100 "0"
+
+                -- Both accounts made their keys before there was an ML-KEM half.
+                , admin.sendToBackend
+                    100
+                    (Types.LocalModelChangeRequest
+                        (Local.ChangeId 1000)
+                        (Types.Local_SetPublicKey (legacyPublicKey adminLegacyKey) UserSession.EmptyPlaceholder)
+                    )
+                , user.sendToBackend
+                    100
+                    (Types.LocalModelChangeRequest
+                        (Local.ChangeId 1000)
+                        (Types.Local_SetPublicKey (legacyPublicKey userLegacyKey) UserSession.EmptyPlaceholder)
+                    )
+                , admin.click 100 (Dom.id "guild_showMembers")
+                , admin.click 100 (Dom.id "guild_e2eeSection")
+                , admin.click 100 (Dom.id "guild_e2eeAcceptRisks")
+                , admin.click 100 (Dom.id "guild_enableE2ee")
+                , user.click 100 (Dom.id "guild_showMembers")
+                , user.click 100 (Dom.id "guild_e2eeAcceptRisks")
+
+                -- Accepting with the old key works, and the account's key gets its ML-KEM
+                -- half there and then. The X25519 half is the same, so nothing already
+                -- encrypted needs it any different.
+                , user.input 100 (Dom.id "guild_e2eePrivateKey") (X25519.privateKeyToString userLegacyKey)
+                , respondToSharedSecretStored user Broadcast.adminUserId
+                , T.checkBackend 100 checkDmIsEncrypted
+                , T.checkBackend 100 (checkHybridKeyKeepsX25519Half 2 userLegacyKey)
+
+                -- The admin's key is still the old kind, so there's nothing to make an
+                -- ML-KEM exchange with yet.
+                , T.checkBackend 100 checkDmHasNoMlKemExchange
+
+                -- The longer key replaces the old one and has to be saved like a new one.
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.text FrontendExtra.savePrivateKeyTitle ])
+                , user.click 100 (Dom.id "frontend_newPrivateKey_copy")
+                , T.andThen
+                    100
+                    (\data ->
+                        case E2EHelper.copiedText user.clientId data of
+                            Just userHybridKey ->
+                                [ user.click 100 (Dom.id "frontend_closeNewPrivateKey")
+
+                                -- Typing the old key in on the other side upgrades that
+                                -- account too, and now both have ML-KEM keys, so the
+                                -- exchange is made and the conversation moves across.
+                                , admin.input 100 (Dom.id "guild_e2eePrivateKey") (X25519.privateKeyToString adminLegacyKey)
+                                , respondToSharedSecretStored admin (Id.fromInt 2)
+                                , T.checkBackend 100 (checkHybridKeyKeepsX25519Half 0 adminLegacyKey)
+                                , T.checkBackend 100 checkDmHasMlKemExchange
+                                , T.checkState 100 (checkHybridSecretAskedFor admin (Id.fromInt 2))
+                                , admin.click 100 (Dom.id "frontend_closeNewPrivateKey")
+                                , admin.click 100 (Dom.id "guild_hideMembers")
+                                , writeEncryptedMessage admin 100 "Post-quantum hello"
+                                , T.checkBackend 100 (checkEncryptedMessagesOnKey Encryption.X25519AndMlKem)
+
+                                -- The user's device only has the X25519 only key, so it's
+                                -- asked for the private key again, and the old one won't
+                                -- do any more.
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.text Encryption.missingPrivateKeyText ])
+                                , user.input 100 (Dom.id "guild_e2eePrivateKey") (X25519.privateKeyToString userLegacyKey)
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.text User.oldPrivateKeyText ])
+                                , user.input 100 (Dom.id "guild_e2eePrivateKey") userHybridKey
+                                , T.checkState 100 (checkHybridSecretAskedFor user Broadcast.adminUserId)
+                                , respondToSharedSecretStored user Broadcast.adminUserId
+                                , user.click 100 (Dom.id "guild_hideMembers")
+                                , respondToManyMessagesDecrypted user
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.text "Post-quantum hello" ])
+                                ]
+
+                            Nothing ->
+                                [ T.checkState 0 (\_ -> Err "The copy button didn't put the new private key on the clipboard") ]
                     )
                 ]
             )
@@ -1855,6 +2016,188 @@ checkSharedSecretsAskedFor client expected data =
             )
 
 
+checkEncryptedMessagesOnKey : Encryption.KeyVersion -> BackendModel2 -> Result String ()
+checkEncryptedMessagesOnKey keyVersion backend =
+    case adminDmChannel backend of
+        Just dmChannel ->
+            let
+                versions : List Encryption.KeyVersion
+                versions =
+                    IdArray.toList dmChannel.messages
+                        |> List.filterMap
+                            (\message ->
+                                case message of
+                                    Message.EncryptedUserTextMessage data ->
+                                        Just (Encryption.keyVersion data.content)
+
+                                    _ ->
+                                        Nothing
+                            )
+            in
+            if List.all (\version -> version == keyVersion) versions then
+                Ok ()
+
+            else
+                Err
+                    ("Expected every encrypted message to be on "
+                        ++ keyVersionToString keyVersion
+                        ++ " but they were on "
+                        ++ String.join ", " (List.map keyVersionToString versions)
+                    )
+
+        Nothing ->
+            Err "There is no conversation between the admin and the user"
+
+
+keyVersionToString : Encryption.KeyVersion -> String
+keyVersionToString keyVersion =
+    case keyVersion of
+        Encryption.X25519Only ->
+            "the X25519 only key"
+
+        Encryption.X25519AndMlKem ->
+            "the hybrid key"
+
+
+upgradeRequests : ClientId -> T.Data FrontendModel BackendModel2 -> List ( Id Encryption.UpgradeRequestId, List (Encryption.EncryptedData ()) )
+upgradeRequests clientId testData =
+    List.filterMap
+        (\request ->
+            case request of
+                Encryption.ToJs_UpgradeMessages { requestId, data } ->
+                    Just ( requestId, data )
+
+                _ ->
+                    Nothing
+        )
+        (encryptionPortRequests clientId testData)
+
+
+checkUpgradeRequestCount :
+    T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
+    -> Int
+    -> T.Data FrontendModel BackendModel2
+    -> Result String ()
+checkUpgradeRequestCount client expected data =
+    let
+        actual : Int
+        actual =
+            List.length (upgradeRequests client.clientId data)
+    in
+    if actual == expected then
+        Ok ()
+
+    else
+        Err ("Expected " ++ String.fromInt expected ++ " batches to be moved onto the hybrid key but there were " ++ String.fromInt actual)
+
+
+{-| The stand-in ciphertext doesn't depend on the key, so moving a message onto the hybrid
+key keeps its bytes and only changes the key version it's marked with.
+-}
+respondToMessagesUpgraded :
+    T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
+    -> T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
+respondToMessagesUpgraded client =
+    T.andThen
+        100
+        (\data ->
+            case upgradeRequests client.clientId data of
+                ( requestId, messages ) :: _ ->
+                    [ List.map
+                        (\message -> Ok (Encryption.encryptedData Encryption.X25519AndMlKem (encryptedBytes message)))
+                        messages
+                        |> Encryption.FromJs_MessagesUpgraded requestId
+                        |> sendFromJs client
+                    ]
+
+                [] ->
+                    [ T.checkState 0 (\_ -> Err "The client didn't ask for any messages to be moved onto the hybrid key") ]
+        )
+
+
+adminLegacyKey : X25519.PrivateKey
+adminLegacyKey =
+    case X25519.privateKeyFromListInt (List.repeat 8 111111111) of
+        Just key ->
+            key
+
+        Nothing ->
+            Debug.todo "Eight words is enough for a private key"
+
+
+userLegacyKey : X25519.PrivateKey
+userLegacyKey =
+    case X25519.privateKeyFromListInt (List.repeat 8 222222222) of
+        Just key ->
+            key
+
+        Nothing ->
+            Debug.todo "Eight words is enough for a private key"
+
+
+legacyPublicKey : X25519.PrivateKey -> E2eeKey.PublicKey
+legacyPublicKey privateKey =
+    E2eeKey.LegacyPublicKey (X25519.toPublicKey privateKey)
+
+
+checkHybridKeyKeepsX25519Half : Int -> X25519.PrivateKey -> BackendModel2 -> Result String ()
+checkHybridKeyKeepsX25519Half userId legacyKey backend =
+    case NonemptyDict.get (Id.fromInt userId) (E2EHelper.unwrapBackend backend).users |> Maybe.andThen .publicKey of
+        Just (E2eeKey.HybridPublicKey x25519 _) ->
+            if x25519 == X25519.toPublicKey legacyKey then
+                Ok ()
+
+            else
+                Err "The account's X25519 public key changed when its ML-KEM half was added"
+
+        Just (E2eeKey.LegacyPublicKey _) ->
+            Err "The account's public key didn't get an ML-KEM half"
+
+        Nothing ->
+            Err "The account has no public key"
+
+
+checkDmHasNoMlKemExchange : BackendModel2 -> Result String ()
+checkDmHasNoMlKemExchange backend =
+    case checkDmHasMlKemExchange backend of
+        Ok () ->
+            Err "The conversation has an ML-KEM exchange already"
+
+        Err _ ->
+            Ok ()
+
+
+checkHybridSecretAskedFor :
+    T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
+    -> Id UserId
+    -> T.Data FrontendModel BackendModel2
+    -> Result String ()
+checkHybridSecretAskedFor client otherUserId data =
+    if List.member otherUserId (hybridSecretsAskedFor client.clientId data) then
+        Ok ()
+
+    else
+        Err "The browser wasn't asked to store the hybrid key"
+
+
+checkDmHasMlKemExchange : BackendModel2 -> Result String ()
+checkDmHasMlKemExchange backend =
+    case adminDmChannel backend |> Maybe.map .e2ee of
+        Just (DmChannel.E2eeEnabled data) ->
+            case data.mlKem of
+                Just _ ->
+                    Ok ()
+
+                Nothing ->
+                    Err "The conversation is encrypted but has no ML-KEM exchange"
+
+        Just _ ->
+            Err "The conversation isn't encrypted"
+
+        Nothing ->
+            Err "There is no conversation between the admin and the user"
+
+
 checkDmIsEncrypted : BackendModel2 -> Result String ()
 checkDmIsEncrypted backend =
     case adminDmChannel backend |> Maybe.map .e2ee of
@@ -2213,7 +2556,7 @@ addPrivateKeyToAccount client continueWith =
 checkBothKeysStoredAndDifferent : BackendModel2 -> Result String ()
 checkBothKeysStoredAndDifferent backend =
     let
-        keyOf : Int -> Maybe X25519.PublicKey
+        keyOf : Int -> Maybe E2eeKey.PublicKey
         keyOf userId =
             NonemptyDict.get (Id.fromInt userId) (E2EHelper.unwrapBackend backend).users
                 |> Maybe.andThen .publicKey
@@ -2238,8 +2581,13 @@ sharedSecretsAskedFor clientId data =
     List.filterMap
         (\request ->
             case request of
-                Encryption.ToJs_StoreSharedSecret { otherUserId } ->
-                    Just otherUserId
+                Encryption.ToJs_StoreSharedSecret { otherUserId, keyVersion } ->
+                    case keyVersion of
+                        Encryption.X25519Only ->
+                            Just otherUserId
+
+                        Encryption.X25519AndMlKem ->
+                            Nothing
 
                 _ ->
                     Nothing
@@ -2247,13 +2595,47 @@ sharedSecretsAskedFor clientId data =
         (encryptionPortRequests clientId data)
 
 
+hybridSecretsAskedFor : ClientId -> T.Data FrontendModel BackendModel2 -> List (Id UserId)
+hybridSecretsAskedFor clientId data =
+    List.filterMap
+        (\request ->
+            case request of
+                Encryption.ToJs_StoreSharedSecret { otherUserId, keyVersion } ->
+                    case keyVersion of
+                        Encryption.X25519Only ->
+                            Nothing
+
+                        Encryption.X25519AndMlKem ->
+                            Just otherUserId
+
+                _ ->
+                    Nothing
+        )
+        (encryptionPortRequests clientId data)
+
+
+{-| Answers the browser's request to store a conversation's X25519 only key, then its
+hybrid key if it's asked for one. A device that accepts a request only asks for the hybrid
+key after the server has taken the ML-KEM exchange it made, a couple of round trips later,
+so that one is answered a moment after.
+-}
 respondToSharedSecretStored :
     T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
     -> Id UserId
     -> T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
 respondToSharedSecretStored client otherUserId =
-    Encryption.FromJs_SharedSecretStored otherUserId
-        |> sendFromJs client
+    T.group
+        [ Encryption.FromJs_SharedSecretStored otherUserId Encryption.X25519Only |> sendFromJs client
+        , T.andThen
+            500
+            (\data ->
+                if List.member otherUserId (hybridSecretsAskedFor client.clientId data) then
+                    [ Encryption.FromJs_SharedSecretStored otherUserId Encryption.X25519AndMlKem |> sendFromJs client ]
+
+                else
+                    []
+            )
+        ]
 
 
 {-| Sending a message hands the browser two things at once, the message and the line its
@@ -2266,7 +2648,7 @@ respondToMessageEncrypted :
 respondToMessageEncrypted client =
     answerEncryptRequest
         client
-        (\requestId contentAndEmbeds ->
+        (\requestId keyVersion contentAndEmbeds ->
             let
                 bytes : Bytes
                 bytes =
@@ -2274,10 +2656,10 @@ respondToMessageEncrypted client =
             in
             Encryption.FromJs_NewMessageEncrypted
                 requestId
-                (Encryption.encryptedData (stubCipherText bytes))
+                (Encryption.encryptedData keyVersion (stubCipherText bytes))
         )
-        (\requestId messages ->
-            List.map (\bytes -> Encryption.encryptedData (stubCipherText bytes)) messages
+        (\requestId keyVersion messages ->
+            List.map (\bytes -> Encryption.encryptedData keyVersion (stubCipherText bytes)) messages
                 |> Encryption.FromJs_ManyMessagesEncrypted requestId
         )
 
@@ -2288,12 +2670,12 @@ respondToEncryptionPortWithMissingKey :
 respondToEncryptionPortWithMissingKey client =
     answerEncryptRequest
         client
-        (\requestId _ ->
+        (\requestId _ _ ->
             Encryption.FromJs_NewMessageEncryptFailed
                 requestId
                 missingKeyError
         )
-        (\requestId _ ->
+        (\requestId _ _ ->
             Encryption.FromJs_ManyMessagesEncryptFailed
                 requestId
                 missingKeyError
@@ -2380,8 +2762,8 @@ respondToManyMessagesEncrypted client =
         100
         (\data ->
             case List.filterMap encryptManyRequest (encryptionPortRequests client.clientId data) of
-                ( requestId, messages ) :: _ ->
-                    [ List.map (\bytes -> Encryption.encryptedData (stubCipherText bytes)) messages
+                ( requestId, keyVersion, messages ) :: _ ->
+                    [ List.map (\bytes -> Encryption.encryptedData keyVersion (stubCipherText bytes)) messages
                         |> Encryption.FromJs_ManyMessagesEncrypted requestId
                         |> sendFromJs client
                     ]
@@ -2403,7 +2785,7 @@ checkNotificationHandedOver :
     -> Result String ()
 checkNotificationHandedOver client expected data =
     case List.filterMap encryptManyRequest (encryptionPortRequests client.clientId data) of
-        ( _, [ _, notification ] ) :: _ ->
+        ( _, _, [ _, notification ] ) :: _ ->
             case Bytes.Decode.decode (Bytes.Decode.string (Bytes.width notification)) notification of
                 Just text ->
                     if text == expected then
@@ -2415,7 +2797,7 @@ checkNotificationHandedOver client expected data =
                 Nothing ->
                     Err "The notification handed over isn't text"
 
-        ( _, messages ) :: _ ->
+        ( _, _, messages ) :: _ ->
             Err
                 ("A message should be handed over with its notification, but "
                     ++ String.fromInt (List.length messages)
@@ -2428,11 +2810,11 @@ checkNotificationHandedOver client expected data =
 
 encryptManyRequest :
     Encryption.ToJs (MessageContent (Id UserId) (Id ChannelId))
-    -> Maybe ( Id Encryption.EncryptManyRequestId, List Bytes )
+    -> Maybe ( Id Encryption.EncryptManyRequestId, Encryption.KeyVersion, List Bytes )
 encryptManyRequest request =
     case request of
-        Encryption.ToJs_EncryptManyMessages { requestId, data } ->
-            Just ( requestId, data )
+        Encryption.ToJs_EncryptManyMessages { requestId, keyVersion, data } ->
+            Just ( requestId, keyVersion, data )
 
         _ ->
             Nothing
@@ -2444,10 +2826,15 @@ decryptManyRequest :
 decryptManyRequest request =
     case request of
         Encryption.ToJs_DecryptManyMessages { requestId, data } ->
-            Just ( requestId, data )
+            Just ( requestId, List.map encryptedBytes data )
 
         _ ->
             Nothing
+
+
+encryptedBytes : Encryption.EncryptedData a -> Bytes
+encryptedBytes (Encryption.EncryptedData _ bytes) =
+    bytes
 
 
 stubCipherText : Bytes -> Bytes
@@ -2536,8 +2923,8 @@ encryptionPortRequests clientId data =
 
 answerEncryptRequest :
     T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
-    -> (Id Encryption.EncryptRequestId -> MessageContent (Id UserId) (Id ChannelId) -> Encryption.FromJs (MessageContent (Id UserId) (Id ChannelId)))
-    -> (Id Encryption.EncryptManyRequestId -> List Bytes -> Encryption.FromJs (MessageContent (Id UserId) (Id ChannelId)))
+    -> (Id Encryption.EncryptRequestId -> Encryption.KeyVersion -> MessageContent (Id UserId) (Id ChannelId) -> Encryption.FromJs (MessageContent (Id UserId) (Id ChannelId)))
+    -> (Id Encryption.EncryptManyRequestId -> Encryption.KeyVersion -> List Bytes -> Encryption.FromJs (MessageContent (Id UserId) (Id ChannelId)))
     -> T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2
 answerEncryptRequest client toReply toManyReply =
     T.andThen
@@ -2551,13 +2938,13 @@ answerEncryptRequest client toReply toManyReply =
                 replies : List (T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg BackendModel2)
                 replies =
                     List.map
-                        (\( requestId, contentAndEmbeds ) ->
-                            toReply requestId contentAndEmbeds |> sendFromJs client
+                        (\( requestId, keyVersion, contentAndEmbeds ) ->
+                            toReply requestId keyVersion contentAndEmbeds |> sendFromJs client
                         )
                         (List.filterMap encryptRequest requests)
                         ++ List.map
-                            (\( requestId, messages ) ->
-                                toManyReply requestId messages |> sendFromJs client
+                            (\( requestId, keyVersion, messages ) ->
+                                toManyReply requestId keyVersion messages |> sendFromJs client
                             )
                             (List.filterMap encryptManyRequest requests)
             in
@@ -2572,11 +2959,11 @@ answerEncryptRequest client toReply toManyReply =
 
 encryptRequest :
     Encryption.ToJs (MessageContent (Id UserId) (Id ChannelId))
-    -> Maybe ( Id Encryption.EncryptRequestId, MessageContent (Id UserId) (Id ChannelId) )
+    -> Maybe ( Id Encryption.EncryptRequestId, Encryption.KeyVersion, MessageContent (Id UserId) (Id ChannelId) )
 encryptRequest request =
     case request of
-        Encryption.ToJs_EncryptNewMessage { requestId, data } ->
-            Just ( requestId, data )
+        Encryption.ToJs_EncryptNewMessage { requestId, keyVersion, data } ->
+            Just ( requestId, keyVersion, data )
 
         _ ->
             Nothing
@@ -2588,7 +2975,7 @@ decryptRequest :
 decryptRequest request =
     case request of
         Encryption.ToJs_DecryptNewMessage { requestId, data } ->
-            Just ( requestId, data )
+            Just ( requestId, encryptedBytes data )
 
         _ ->
             Nothing

@@ -8,6 +8,7 @@ module FrontendExtra exposing
     , channelGames
     , channelSidebarTarget
     , conversationWindow
+    , conversationsToUpgrade
     , currentGame
     , currentGamesTab
     , drawingRedo
@@ -76,6 +77,7 @@ import DmChannel exposing (DiscordFrontendDmChannel, E2eeStatus(..), FrontendDmC
 import DmChannelId
 import Drawing
 import Duration
+import E2eeKey
 import Editable
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Browser.Navigation as BrowserNavigation
@@ -161,7 +163,6 @@ import UserOptions
 import UserSession exposing (ChannelHeaderTab(..), DiscordFrontendUser, NotificationMode(..), PushSubscription(..), ToBeFilledInByBackend(..), UserOptionSection, UserSession)
 import VisibleMessages exposing (PageRequest(..), VisibleMessages)
 import WordSpellingGame
-import X25519
 
 
 savePrivateKeyTitle : String
@@ -480,6 +481,9 @@ pendingChangesText localChange =
 
         Local_SetE2eeRisksAccepted _ ->
             Just "Accepted the end-to-end encryption risks"
+
+        Local_SetE2eeMlKem _ _ ->
+            Just "Moved a conversation onto the post-quantum key"
 
         Local_AcceptE2ee _ _ _ ->
             Just "Started end-to-end encryption"
@@ -1514,7 +1518,7 @@ newPrivateKeyWarning :
     Bool
     -> { a | lastCopied : Maybe MyUi.LastCopy }
     -> EmailAddress
-    -> X25519.PrivateKey
+    -> E2eeKey.PrivateKey
     -> Element FrontendMsg_
 newPrivateKeyWarning isMobile loaded email privateKey =
     let
@@ -1589,7 +1593,7 @@ newPrivateKeyWarning isMobile loaded email privateKey =
                     PressedCopyText
                     FrontendNoOp
                     loaded
-                    (X25519.privateKeyToString privateKey)
+                    (E2eeKey.toString privateKey)
                 ]
             , MyUi.secondaryButton
                 (Dom.id "frontend_closeNewPrivateKey")
@@ -2647,13 +2651,13 @@ encryptedDmOtherUser : AnyGuildOrDmId -> LocalState -> LoggedIn2 -> Maybe Viewin
 encryptedDmOtherUser guildOrDmId local loggedIn =
     case guildOrDmId of
         GuildOrDmId (GuildOrDmId_Dm { otherUserId }) ->
-            case
-                ( SeqDict.get otherUserId local.dmChannels |> Maybe.map .e2ee
-                , SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice
-                )
-            of
-                ( Just (DmChannel.E2eeEnabled _), True ) ->
-                    Just { otherUserId = otherUserId }
+            case SeqDict.get otherUserId local.dmChannels |> Maybe.map .e2ee of
+                Just (DmChannel.E2eeEnabled data) ->
+                    if DmChannel.hasCurrentKey otherUserId loggedIn.e2eeKeysOnThisDevice data then
+                        Just { otherUserId = otherUserId }
+
+                    else
+                        Nothing
 
                 _ ->
                     Nothing
@@ -5696,7 +5700,7 @@ changeUpdate localMsg local =
                                 E2eeRequestedBy requestedBy ->
                                     LocalState.setDmE2ee
                                         id
-                                        (DmChannel.E2eeEnabled { enabledAt = time, requestedBy = requestedBy })
+                                        (DmChannel.E2eeEnabled { enabledAt = time, requestedBy = requestedBy, mlKem = Nothing })
                                         local
 
                                 E2eeDisabled _ ->
@@ -5722,6 +5726,9 @@ changeUpdate localMsg local =
                             localUser.user
                     in
                     { local | localUser = { localUser | user = { user | e2eeRisksAccepted = isAccepted } } }
+
+                Local_SetE2eeMlKem id exchange ->
+                    setDmMlKem id exchange local
 
                 Local_EncryptOldMessages { otherUserId } messages ->
                     { local
@@ -7548,6 +7555,7 @@ changeUpdate localMsg local =
                         (DmChannel.E2eeEnabled
                             { enabledAt = time
                             , requestedBy = ( local.localUser.session.userId, local.localUser.session.sessionIdHash )
+                            , mlKem = Nothing
                             }
                         )
                         local
@@ -7578,6 +7586,12 @@ changeUpdate localMsg local =
                         fileHashes
                         content
                         local
+
+                Server_SetE2eeMlKem id exchange ->
+                    setDmMlKem id exchange local
+
+                Server_EncryptedMessagesUpgraded id messages ->
+                    List.foldl (upgradeEncryptedDmMessage id) local messages
 
                 Server_DiscordAvatarsLoaded discordUserId discordUser ->
                     let
@@ -9813,6 +9827,70 @@ addEncryptedDmMessage createdAt createdBy otherUserId fileHashes contentAndEmbed
 {-| Puts new ciphertext in place of a message's old ciphertext. An edit nobody is allowed
 to make leaves the conversation as it was, the same way the server refuses it.
 -}
+setDmMlKem : Viewing_DmId -> DmChannel.MlKemExchange -> LocalState -> LocalState
+setDmMlKem { otherUserId } exchange local =
+    { local
+        | dmChannels =
+            SeqDict.updateIfExists
+                otherUserId
+                (\dmChannel ->
+                    case dmChannel.e2ee of
+                        DmChannel.E2eeEnabled data ->
+                            { dmChannel | e2ee = DmChannel.E2eeEnabled { data | mlKem = Just exchange } }
+
+                        DmChannel.E2eeDisabled _ ->
+                            dmChannel
+
+                        DmChannel.E2eeRequestedBy _ ->
+                            dmChannel
+
+                        DmChannel.E2eeDeclinedBy _ ->
+                            dmChannel
+                )
+                local.dmChannels
+    }
+
+
+{-| Swaps in a message's ciphertext under the hybrid key. The plain text is the same, so
+whatever was decrypted from the old ciphertext is kept for the new one rather than being
+decrypted again.
+-}
+upgradeEncryptedDmMessage :
+    Viewing_DmId
+    -> ( ThreadRouteWithMessage, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) )
+    -> LocalState
+    -> LocalState
+upgradeEncryptedDmMessage { otherUserId } ( threadRoute, content ) local =
+    case SeqDict.get otherUserId local.dmChannels of
+        Just dmChannel ->
+            case LocalState.upgradeEncryptedMessageFrontend content threadRoute dmChannel of
+                Just ( oldContent, dmChannel2 ) ->
+                    let
+                        localUser : LocalUser
+                        localUser =
+                            local.localUser
+                    in
+                    { local
+                        | dmChannels = SeqDict.insert otherUserId dmChannel2 local.dmChannels
+                        , localUser =
+                            case SeqDict.get (Encryption.hash oldContent) localUser.decryptedMessages of
+                                Just decrypted ->
+                                    { localUser
+                                        | decryptedMessages =
+                                            SeqDict.insert (Encryption.hash content) decrypted localUser.decryptedMessages
+                                    }
+
+                                Nothing ->
+                                    localUser
+                    }
+
+                Nothing ->
+                    local
+
+        Nothing ->
+            local
+
+
 editEncryptedDmMessage :
     Time.Posix
     -> Id UserId
@@ -10338,7 +10416,7 @@ loadedInitHelper startupData emojiData loginData loading =
     let
         backlog : List EncryptedBacklog
         backlog =
-            encryptedBacklog (SeqSet.fromList startupData.e2eeKeys) loginData.dmChannels
+            encryptedBacklog (Encryption.keysOnDevice startupData) loginData.dmChannels
 
         local : LocalState
         local =
@@ -10413,7 +10491,8 @@ loadedInitHelper startupData emojiData loginData loading =
             , showNewPrivateKey = Nothing
             , e2eeError = Nothing
             , e2eePrivateKeyText = ""
-            , e2eeKeysOnThisDevice = SeqSet.fromList startupData.e2eeKeys
+            , e2eeKeysOnThisDevice = Encryption.keysOnDevice startupData
+            , pendingHybridSecrets = SeqDict.empty
             , encryptionRequests =
                 { pendingEncryptedMessages = SeqDict.empty
                 , nextEncryptionRequestId = Id.fromInt 0
@@ -10444,6 +10523,8 @@ loadedInitHelper startupData emojiData loginData loading =
                 , pendingEncryptedEdits = SeqDict.empty
                 , pendingEncryptedFiles = SeqDict.empty
                 , nextEncryptFileRequestId = Id.fromInt 0
+                , pendingUpgrades = SeqDict.empty
+                , nextUpgradeRequestId = Id.fromInt 0
                 }
             , e2eeSectionsExpanded = SeqDict.empty
             , typedTextCounter = 0
@@ -10483,6 +10564,9 @@ loadedInitHelper startupData emojiData loginData loading =
             (Call.displayMode (MyUi.isMobile loading) local.localUser.session.userId loading.route local.calls)
             loggedIn.voiceChat
         , GuildColumn.unreadNotificationCount local |> Ports.setAppBadge
+        , conversationsToUpgrade loggedIn.e2eeKeysOnThisDevice loginData.dmChannels
+            |> List.map (\id -> Lamdera.sendToBackend (MessagesToUpgradeRequest id))
+            |> Command.batch
         ]
     )
 
@@ -10559,26 +10643,69 @@ type EncryptedBacklog
     | MissingKeys { id : Viewing_DmId, messages : List (EncryptedData (MessageContent (Id UserId) (Id ChannelId))) }
 
 
-encryptedBacklog : SeqSet (Id UserId) -> SeqDict (Id UserId) FrontendDmChannel -> List EncryptedBacklog
+encryptedBacklog : Encryption.KeysOnDevice -> SeqDict (Id UserId) FrontendDmChannel -> List EncryptedBacklog
 encryptedBacklog keysOnThisDevice dmChannels =
+    List.concatMap
+        (\( otherUserId, dmChannel ) ->
+            let
+                id : Viewing_DmId
+                id =
+                    { otherUserId = otherUserId }
+
+                ( canDecrypt, missingKeys ) =
+                    List.partition
+                        (\message -> Encryption.hasKey (Encryption.keyVersion message) otherUserId keysOnThisDevice)
+                        (encryptedMessagesIn dmChannel)
+            in
+            (case canDecrypt of
+                [] ->
+                    []
+
+                _ ->
+                    [ PendingEncryption { id = id, messages = canDecrypt } ]
+            )
+                ++ (case missingKeys of
+                        [] ->
+                            []
+
+                        _ ->
+                            [ MissingKeys { id = id, messages = missingKeys } ]
+                   )
+        )
+        (SeqDict.toList dmChannels)
+
+
+{-| A conversation whose history might not all be on its hybrid key yet. The server says
+which messages are left, and says nothing's left once they're all moved.
+-}
+conversationsToUpgrade : Encryption.KeysOnDevice -> SeqDict (Id UserId) FrontendDmChannel -> List Viewing_DmId
+conversationsToUpgrade keysOnThisDevice dmChannels =
     List.filterMap
         (\( otherUserId, dmChannel ) ->
-            case encryptedMessagesIn dmChannel of
-                [] ->
+            case dmChannel.e2ee of
+                DmChannel.E2eeEnabled data ->
+                    case data.mlKem of
+                        Just _ ->
+                            if
+                                Encryption.hasKey Encryption.X25519Only otherUserId keysOnThisDevice
+                                    && Encryption.hasKey Encryption.X25519AndMlKem otherUserId keysOnThisDevice
+                            then
+                                Just { otherUserId = otherUserId }
+
+                            else
+                                Nothing
+
+                        Nothing ->
+                            Nothing
+
+                DmChannel.E2eeDisabled _ ->
                     Nothing
 
-                messages ->
-                    let
-                        id =
-                            { otherUserId = otherUserId }
-                    in
-                    (if SeqSet.member otherUserId keysOnThisDevice then
-                        PendingEncryption { id = id, messages = messages }
+                DmChannel.E2eeRequestedBy _ ->
+                    Nothing
 
-                     else
-                        MissingKeys { id = id, messages = messages }
-                    )
-                        |> Just
+                DmChannel.E2eeDeclinedBy _ ->
+                    Nothing
         )
         (SeqDict.toList dmChannels)
 

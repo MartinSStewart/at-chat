@@ -1349,6 +1349,9 @@ canChangeUnreadNotificationCount change =
         Local_SetE2eeRisksAccepted _ ->
             False
 
+        Local_SetE2eeMlKem _ _ ->
+            False
+
         Local_AcceptE2ee _ _ _ ->
             False
 

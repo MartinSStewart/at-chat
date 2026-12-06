@@ -281,6 +281,7 @@ type alias StartupData =
     , timezone : Time.Zone
     , randomSeed : List Int
     , e2eeKeys : List (Id UserId)
+    , e2eeHybridKeys : List (Id UserId)
     }
 
 
@@ -352,6 +353,8 @@ decodeStartupData =
         |> Json.Decode.Extra.andMap (Json.Decode.field "randomSeed" (Json.Decode.list Json.Decode.int))
         |> Json.Decode.Extra.andMap
             (Json.Decode.field "e2eeKeys" (Json.Decode.list (Json.Decode.map Id.fromInt Json.Decode.int)))
+        |> Json.Decode.Extra.andMap
+            (Json.Decode.field "e2eeHybridKeys" (Json.Decode.list (Json.Decode.map Id.fromInt Json.Decode.int)))
 
 
 pwaStatusFromBool : Bool -> PwaStatus

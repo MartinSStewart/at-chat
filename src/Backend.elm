@@ -29,6 +29,7 @@ import DmChannel exposing (BackendDmChannel, DiscordDmChannel)
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId(..))
 import Drawing
 import Duration exposing (Duration)
+import E2eeKey
 import Effect.Command as Command exposing (BackendOnly, Command)
 import Effect.Http as Http
 import Effect.Lamdera as Lamdera exposing (ClientId, SessionId)
@@ -38,6 +39,7 @@ import Effect.Time as Time
 import Effect.Websocket as Websocket
 import EmailAddress exposing (EmailAddress)
 import Emoji exposing (EmojiOrCustomEmoji(..))
+import Encryption exposing (EncryptedData)
 import Env
 import FileName
 import FileStatus exposing (Attachment, FileData, FileHash, FileId, PeerToPeerId)
@@ -56,7 +58,7 @@ import LocalState exposing (BackendChannel, BackendGuild, CallStatus(..), Channe
 import Log exposing (Log)
 import LoginForm
 import MembersAndOwner
-import Message exposing (CallRecordingFile, CallRecordingZip, ChangeAttachments(..), GameType(..), Message(..))
+import Message exposing (CallRecordingFile, CallRecordingZip, ChangeAttachments(..), GameType(..), Message(..), MessageContent)
 import MuteSettings
 import MyUi
 import NonemptyDict exposing (NonemptyDict)
@@ -8377,8 +8379,9 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                         model
                         sessionId
                         (\session user ->
-                            case user.publicKey of
-                                Nothing ->
+                            let
+                                setPublicKey : ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
+                                setPublicKey =
                                     ( { model
                                         | users =
                                             NonemptyDict.insert
@@ -8399,6 +8402,10 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                             model
                                         ]
                                     )
+                            in
+                            case user.publicKey of
+                                Nothing ->
+                                    setPublicKey
 
                                 Just existingPublicKey ->
                                     if publicKey == existingPublicKey then
@@ -8411,7 +8418,58 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                         )
 
                                     else
+                                        case ( existingPublicKey, publicKey ) of
+                                            -- Adding an ML-KEM half to a key from before there
+                                            -- was one. The X25519 half has to stay the same,
+                                            -- since existing conversations depend on it.
+                                            ( E2eeKey.LegacyPublicKey existingX25519, E2eeKey.HybridPublicKey x25519 _ ) ->
+                                                if existingX25519 == x25519 then
+                                                    setPublicKey
+
+                                                else
+                                                    ( model, BackendExtra.invalidChangeResponse changeId clientId )
+
+                                            _ ->
+                                                ( model, BackendExtra.invalidChangeResponse changeId clientId )
+                        )
+
+                Local_SetE2eeMlKem id exchange ->
+                    BackendExtra.asDmUser
+                        model
+                        sessionId
+                        id
+                        (\session user otherUser dmChannelId dmChannel ->
+                            case
+                                ( dmChannel.e2ee
+                                , Maybe.andThen E2eeKey.mlKemPublicKey user.publicKey
+                                , Maybe.andThen E2eeKey.mlKemPublicKey otherUser.publicKey
+                                )
+                            of
+                                ( DmChannel.E2eeEnabled data, Just _, Just _ ) ->
+                                    if data.mlKem == Nothing && exchange.encapsulatedBy == session.userId then
+                                        ( { model
+                                            | dmChannels =
+                                                SeqDict.insert
+                                                    dmChannelId
+                                                    { dmChannel | e2ee = DmChannel.E2eeEnabled { data | mlKem = Just exchange } }
+                                                    model.dmChannels
+                                          }
+                                        , Command.batch
+                                            [ LocalChangeResponse changeId localMsg |> Lamdera.sendToFrontend clientId
+                                            , Broadcast.toDmChannelExcludingOne
+                                                clientId
+                                                session.userId
+                                                id
+                                                (\id2 -> Server_SetE2eeMlKem id2 exchange)
+                                                model
+                                            ]
+                                        )
+
+                                    else
                                         ( model, BackendExtra.invalidChangeResponse changeId clientId )
+
+                                _ ->
+                                    ( model, BackendExtra.invalidChangeResponse changeId clientId )
                         )
 
                 Local_SendEncryptedMessage _ id fileHashes content notification threadRoute ->
@@ -8515,7 +8573,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     { dmChannel
                                                         | e2ee =
                                                             DmChannel.E2eeEnabled
-                                                                { enabledAt = time, requestedBy = requestedBy }
+                                                                { enabledAt = time, requestedBy = requestedBy, mlKem = Nothing }
                                                     }
                                                     model.dmChannels
 
@@ -8984,6 +9042,82 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                             , PeerToPeerDownloadResponse uploader peerToPeerId Nothing
                                 |> Lamdera.sendToFrontend clientId
                             )
+                )
+
+        MessagesToUpgradeRequest id ->
+            BackendExtra.asDmUser
+                model
+                sessionId
+                id
+                (\_ _ _ _ dmChannel ->
+                    ( model
+                    , MessagesToUpgradeResponse id (messagesToUpgradeIfReady dmChannel)
+                        |> Lamdera.sendToFrontend clientId
+                    )
+                )
+
+        UpgradedEncryptedMessagesRequest id messages ->
+            BackendExtra.asDmUser
+                model
+                sessionId
+                id
+                (\session _ _ dmChannelId dmChannel ->
+                    case dmChannel.e2ee of
+                        DmChannel.E2eeEnabled { mlKem } ->
+                            case mlKem of
+                                Just _ ->
+                                    let
+                                        ( dmChannel2, upgraded ) =
+                                            List.foldl
+                                                (\( threadRoute, oldHash, content ) ( channel, list ) ->
+                                                    case LocalState.upgradeEncryptedMessage oldHash content threadRoute channel of
+                                                        Just channel2 ->
+                                                            ( channel2, ( threadRoute, content ) :: list )
+
+                                                        Nothing ->
+                                                            ( channel, list )
+                                                )
+                                                ( dmChannel, [] )
+                                                (List.filter
+                                                    (\( _, _, content ) -> Encryption.keyVersion content == Encryption.X25519AndMlKem)
+                                                    messages
+                                                )
+                                    in
+                                    ( { model | dmChannels = SeqDict.insert dmChannelId dmChannel2 model.dmChannels }
+                                    , Command.batch
+                                        [ case upgraded of
+                                            [] ->
+                                                Command.none
+
+                                            _ ->
+                                                Broadcast.toDmChannel
+                                                    session.userId
+                                                    id
+                                                    (\id2 -> Server_EncryptedMessagesUpgraded id2 (List.reverse upgraded))
+                                                    model
+                                        , (case upgraded of
+                                            [] ->
+                                                []
+
+                                            _ ->
+                                                messagesToUpgradeIfReady dmChannel2
+                                          )
+                                            |> MessagesToUpgradeResponse id
+                                            |> Lamdera.sendToFrontend clientId
+                                        ]
+                                    )
+
+                                Nothing ->
+                                    ( model, Command.none )
+
+                        DmChannel.E2eeDisabled _ ->
+                            ( model, Command.none )
+
+                        DmChannel.E2eeRequestedBy _ ->
+                            ( model, Command.none )
+
+                        DmChannel.E2eeDeclinedBy _ ->
+                            ( model, Command.none )
                 )
 
         ExportChannelRequest exportChannelId ->
@@ -12362,3 +12496,26 @@ handleExportBackendStep exportState =
                                                 )
                                     in
                                     ExportFinished exportedBytes
+
+
+{-| Nothing is moved onto the hybrid key until the conversation has one.
+-}
+messagesToUpgradeIfReady : BackendDmChannel -> List ( ThreadRouteWithMessage, EncryptedData (MessageContent (Id UserId) (Id ChannelId)) )
+messagesToUpgradeIfReady dmChannel =
+    case dmChannel.e2ee of
+        DmChannel.E2eeEnabled { mlKem } ->
+            case mlKem of
+                Just _ ->
+                    BackendExtra.messagesToUpgrade dmChannel
+
+                Nothing ->
+                    []
+
+        DmChannel.E2eeDisabled _ ->
+            []
+
+        DmChannel.E2eeRequestedBy _ ->
+            []
+
+        DmChannel.E2eeDeclinedBy _ ->
+            []

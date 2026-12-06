@@ -67,6 +67,7 @@ import DmChannel exposing (DiscordFrontendDmChannel, E2eeStatus(..), FrontendDmC
 import DmChannelId
 import Drawing exposing (Drawing)
 import Duration exposing (Duration)
+import E2eeKey
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Emoji exposing (CachedEmojiData, EmojiConfig, EmojiOrCustomEmoji)
 import Encryption exposing (BytesHash)
@@ -278,7 +279,7 @@ homePageLoggedInView maybeOtherUserId model loggedIn local =
                                                     isThread
                                                     (dmE2eeStatus otherUserId local)
                                                     (e2eeSectionIsExpanded otherUserId local loggedIn)
-                                                    (e2eeKeyInput otherUserId loggedIn)
+                                                    (e2eeKeyInput otherUserId (dmE2eeStatus otherUserId local) loggedIn)
                                                     |> Ui.el
                                                         [ Ui.height Ui.fill
                                                         , Ui.background MyUi.background3
@@ -508,7 +509,7 @@ homePageLoggedInView maybeOtherUserId model loggedIn local =
                                         isThread
                                         (dmE2eeStatus otherUserId local)
                                         (e2eeSectionIsExpanded otherUserId local loggedIn)
-                                        (e2eeKeyInput otherUserId loggedIn)
+                                        (e2eeKeyInput otherUserId (dmE2eeStatus otherUserId local) loggedIn)
                                         |> Ui.el
                                             [ Ui.width Ui.shrink
                                             , Ui.height Ui.fill
@@ -1843,8 +1844,8 @@ dmChannelView dmRoute loggedIn local model =
                         missingPrivateKey : Bool
                         missingPrivateKey =
                             case dmChannel.e2ee of
-                                E2eeEnabled _ ->
-                                    not (SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice)
+                                E2eeEnabled data ->
+                                    not (DmChannel.hasCurrentKey otherUserId loggedIn.e2eeKeysOnThisDevice data)
 
                                 E2eeDisabled _ ->
                                     False
@@ -3096,10 +3097,21 @@ e2eeSectionView localUser otherUserId e2ee isExpanded keyInput =
                         [ Ui.spacing 16 ]
                         [ Ui.text ("2. E2EE was enabled on " ++ MyUi.datestampNoLineBreaks localUser.timezone data.enabledAt)
                         , if keyInput.hasKeyOnThisDevice then
-                            MyUi.simpleButton
-                                (Dom.id "guild_disableE2ee")
-                                (PressedDisableE2ee otherUserId)
-                                (Ui.text Encryption.disableE2eeText)
+                            Ui.column
+                                [ Ui.spacing 16 ]
+                                [ if canAddMlKem otherUserId localUser data then
+                                    privateKeyInput
+                                        otherUserId
+                                        (Ui.text Encryption.addMlKemText)
+                                        keyInput
+
+                                  else
+                                    Ui.none
+                                , MyUi.simpleButton
+                                    (Dom.id "guild_disableE2ee")
+                                    (PressedDisableE2ee otherUserId)
+                                    (Ui.text Encryption.disableE2eeText)
+                                ]
 
                           else
                             privateKeyInput
@@ -3120,13 +3132,55 @@ e2eeSectionView localUser otherUserId e2ee isExpanded keyInput =
         ]
 
 
+{-| Whether typing the private key in again would do anything for a conversation that's
+still on the X25519 only key: either this user's own key is from before ML-KEM, or the
+other person has an ML-KEM key and the conversation just needs its exchange.
+-}
+canAddMlKem : Id UserId -> LocalUser -> DmChannel.E2eeEnabledData -> Bool
+canAddMlKem otherUserId localUser data =
+    case data.mlKem of
+        Just _ ->
+            False
+
+        Nothing ->
+            case localUser.user.publicKey of
+                Just (E2eeKey.LegacyPublicKey _) ->
+                    True
+
+                Just (E2eeKey.HybridPublicKey _ _) ->
+                    case User.getUser otherUserId localUser |> Maybe.andThen .publicKey of
+                        Just (E2eeKey.HybridPublicKey _ _) ->
+                            True
+
+                        Just (E2eeKey.LegacyPublicKey _) ->
+                            False
+
+                        Nothing ->
+                            False
+
+                Nothing ->
+                    False
+
+
 {-| Pulls together what the private key box for one conversation needs from the model.
 -}
-e2eeKeyInput : Id UserId -> LoggedIn2 -> E2eeKeyInput
-e2eeKeyInput otherUserId loggedIn =
+e2eeKeyInput : Id UserId -> E2eeStatus -> LoggedIn2 -> E2eeKeyInput
+e2eeKeyInput otherUserId e2eeStatus loggedIn =
     { text = loggedIn.e2eePrivateKeyText
     , error = loggedIn.e2eeError
-    , hasKeyOnThisDevice = SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice
+    , hasKeyOnThisDevice =
+        case e2eeStatus of
+            E2eeEnabled data ->
+                DmChannel.hasCurrentKey otherUserId loggedIn.e2eeKeysOnThisDevice data
+
+            E2eeDisabled _ ->
+                SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice.x25519Only
+
+            E2eeRequestedBy _ ->
+                SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice.x25519Only
+
+            E2eeDeclinedBy _ ->
+                SeqSet.member otherUserId loggedIn.e2eeKeysOnThisDevice.x25519Only
     }
 
 

@@ -231,7 +231,7 @@ encryptedMessage =
     EncryptedUserTextMessage
         { createdAt = time 4
         , createdBy = adminId
-        , content = Encryption.encryptedData (Bytes.Encode.encode (Bytes.Encode.unsignedInt8 1))
+        , content = Encryption.encryptedData Encryption.X25519Only (Bytes.Encode.encode (Bytes.Encode.unsignedInt8 1))
         , fileHashes = SeqSet.empty
         , reactions = SeqDict.empty
         , editedAt = Nothing

@@ -69,7 +69,8 @@ config =
         |> -- X25519's numbers are limb and coordinate indices rather than successive
            -- versions of a value, and they are named the way RFC 7748 and TweetNaCl
            -- name them so the two can be read side by side.
-           Review.Rule.ignoreErrorsForFiles [ "src/X25519.elm" ]
+           -- The same goes for Sha3's lanes and MlKem's FIPS 203 names.
+           Review.Rule.ignoreErrorsForFiles [ "src/X25519.elm", "src/Sha3.elm", "src/MlKem.elm" ]
         |> defaultIgnore
 
     --, NoUnusedFields.rule |> defaultIgnore
@@ -84,6 +85,7 @@ config =
             , "src/E2EHelper.elm"
             , "src/E2EDiscord.elm"
             , "src/E2EMisc.elm"
+            , "src/E2EEncryption.elm"
             ]
         |> defaultIgnore
     , NoExposingEverything.rule |> Review.Rule.ignoreErrorsForFiles [ "src/Env.elm" ] |> defaultIgnore

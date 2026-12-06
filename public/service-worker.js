@@ -87,11 +87,15 @@ async function incrementAppBadge() {
 }
 
 const e2eeDbName = "at-chat-e2ee";
+const e2eeHybridDbName = "at-chat-e2ee-hybrid";
 const e2eeStoreName = "dm-keys";
 
-function e2eeOpenDb() {
+// The key versions Elm's Encryption.toBase64WithKeyVersion writes as the first byte.
+const e2eeKeyVersionX25519AndMlKem = 2;
+
+function e2eeOpenDb(dbName) {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(e2eeDbName, 1);
+        const request = indexedDB.open(dbName, 1);
         request.onerror = () => reject(request.error);
         request.onupgradeneeded = () => {
             if (!request.result.objectStoreNames.contains(e2eeStoreName)) {
@@ -102,8 +106,10 @@ function e2eeOpenDb() {
     });
 }
 
-function readConversationKey(otherUserId) {
-    return e2eeOpenDb().then(db => new Promise((resolve, reject) => {
+function readConversationKey(otherUserId, keyVersion) {
+    const dbName = keyVersion === e2eeKeyVersionX25519AndMlKem ? e2eeHybridDbName : e2eeDbName;
+
+    return e2eeOpenDb(dbName).then(db => new Promise((resolve, reject) => {
         const transaction = db.transaction(e2eeStoreName, "readonly");
         const request = transaction.objectStore(e2eeStoreName).get(otherUserId);
         request.onerror = () => { db.close(); reject(request.error); };
@@ -111,22 +117,23 @@ function readConversationKey(otherUserId) {
     }));
 }
 
+// encryptedBody is base64 of a key version byte followed by the ciphertext.
 async function decryptNotificationBody(sentBy, encryptedBody) {
     if (typeof sentBy !== "number" || typeof encryptedBody !== "string") {
         return "Error while decrypting message";
     }
 
     try {
-        const key = await readConversationKey(sentBy);
+        const bytes = Uint8Array.from(atob(encryptedBody), (character) => character.charCodeAt(0));
+
+        const key = await readConversationKey(sentBy, bytes[0]);
 
         if (!key) {
             return "Private key missing, message couldn't be decrypted.";
         }
 
-        const bytes = Uint8Array.from(atob(encryptedBody), (character) => character.charCodeAt(0));
-
         const plainText = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+            { name: "AES-GCM", iv: bytes.slice(1, 13) }, key, bytes.slice(13));
 
         return new TextDecoder().decode(plainText);
     }
