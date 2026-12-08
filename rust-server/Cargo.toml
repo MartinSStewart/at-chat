@@ -31,6 +31,8 @@ serde = "1.0.219"
 serde_json = "1.0.143"
 sha2 = "0.10.9"
 subtle = "2.6.1"
+# The allocator, in place of glibc's. See the global_allocator in main.rs.
+tikv-jemallocator = "0.8"
 tokio = { version = "1.47.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 # The client side of the Slack relay in websocket_relay.rs, and of the tests. The
 # server side comes from axum. The version matches the one axum builds on, so it
