@@ -3533,7 +3533,7 @@ discordMemberLabel isMobile localUser currentUserId userId =
         ]
         (case User.getDiscordUser userId localUser of
             Just user ->
-                [ User.discordProfileImage userId user.icon, Ui.text (PersonName.toString user.name) ]
+                [ User.discordProfileImage user.color userId user.icon, Ui.text (PersonName.toString user.name) ]
 
             Nothing ->
                 []
@@ -9600,10 +9600,10 @@ discordUserTextMessageContent time spoilerHtmlId containerWidth isMobile maybeRe
             []
             [ (case SeqDict.get message2.createdBy allUsers of
                 Just user ->
-                    User.discordProfileImage message2.createdBy user.icon
+                    User.discordProfileImage user.color message2.createdBy user.icon
 
                 Nothing ->
-                    User.discordProfileImage message2.createdBy Nothing
+                    User.discordProfileImage RichText.defaultColor message2.createdBy Nothing
               )
                 |> Ui.el
                     (Drawing.anchorHighlight
@@ -12468,7 +12468,7 @@ discordFriendLabel isMobile time isSelected dmChannelId channel localUser =
                                     [ GuildIcon.discordNotificationView 4 -3 notification
                                     , Ui.width Ui.shrink
                                     ]
-                                    (User.discordProfileImage currentUserId otherUser.icon)
+                                    (User.discordProfileImage otherUser.color currentUserId otherUser.icon)
                                 , Ui.column
                                     []
                                     [ Ui.el [ Ui.Font.bold ] (Ui.text (PersonName.toString otherUser.name))
@@ -12484,7 +12484,7 @@ discordFriendLabel isMobile time isSelected dmChannelId channel localUser =
                             (\userId ->
                                 case User.getDiscordUser userId localUser of
                                     Just user ->
-                                        Just ( userId, user.icon )
+                                        Just ( userId, user.color, user.icon )
 
                                     Nothing ->
                                         Nothing

@@ -1282,13 +1282,15 @@ profileImgHtml fileHash color =
         []
 
 
-discordProfileImage : Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
-discordProfileImage userId maybeFileHash =
+discordProfileImage : UserColor -> Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
+discordProfileImage color userId maybeFileHash =
     Ui.imageLazy
         [ Ui.rounded profileImageRounding
         , Ui.width (Ui.px profileImageSize)
         , Ui.height (Ui.px profileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of
@@ -1302,13 +1304,15 @@ discordProfileImage userId maybeFileHash =
         }
 
 
-smallDiscordProfileImage : Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
-smallDiscordProfileImage userId maybeFileHash =
+smallDiscordProfileImage : UserColor -> Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
+smallDiscordProfileImage color userId maybeFileHash =
     Ui.imageLazy
         [ Ui.rounded smallProfileImageRounding
         , Ui.width (Ui.px smallProfileImageSize)
         , Ui.height (Ui.px smallProfileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of
@@ -1425,14 +1429,14 @@ multipleProfileImages profileImages =
                 Ui.none
 
 
-multipleDiscordProfileImages : List ( Discord.Id Discord.UserId, Maybe FileHash ) -> Element msg
+multipleDiscordProfileImages : List ( Discord.Id Discord.UserId, UserColor, Maybe FileHash ) -> Element msg
 multipleDiscordProfileImages profileImages =
     case profileImages of
         [] ->
             Ui.none
 
-        [ ( userId, single ) ] ->
-            discordProfileImage userId single
+        [ ( userId, color, single ) ] ->
+            discordProfileImage color userId single
 
         [ one, two ] ->
             Ui.el
@@ -1557,13 +1561,15 @@ multipleSlackProfileImages profileImages =
                 Ui.none
 
 
-discordSmallProfileImage : ( Discord.Id Discord.UserId, Maybe FileHash ) -> Element msg
-discordSmallProfileImage ( userId, maybeFileHash ) =
+discordSmallProfileImage : ( Discord.Id Discord.UserId, UserColor, Maybe FileHash ) -> Element msg
+discordSmallProfileImage ( userId, color, maybeFileHash ) =
     Ui.imageLazy
         [ Ui.rounded smallProfileImageRounding
         , Ui.width (Ui.px smallProfileImageSize)
         , Ui.height (Ui.px smallProfileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of

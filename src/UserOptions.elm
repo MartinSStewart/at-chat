@@ -1300,7 +1300,7 @@ discordUserCard loaded discordUserId data =
         ]
         [ Ui.row
             [ Ui.spacing 8 ]
-            [ User.discordProfileImage discordUserId data.icon
+            [ User.discordProfileImage data.color discordUserId data.icon
             , Ui.column
                 [ Ui.spacing 2 ]
                 [ Ui.text (PersonName.toString data.name)
