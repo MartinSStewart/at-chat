@@ -1237,6 +1237,9 @@ canChangeUnreadNotificationCount change =
         Local_SetEmbedVisibility _ ->
             False
 
+        Local_SetDeletedMessageVisibility _ ->
+            False
+
         Local_ScheduleAccountDeletion _ ->
             False
 

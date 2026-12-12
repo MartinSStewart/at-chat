@@ -3693,6 +3693,9 @@ toBackendLog toBackend =
                 Local_SetEmbedVisibility _ ->
                     ToBackendLog_Local_SetEmbedVisibility
 
+                Local_SetDeletedMessageVisibility _ ->
+                    ToBackendLog_Local_SetDeletedMessageVisibility
+
                 Local_ScheduleAccountDeletion _ ->
                     ToBackendLog_Local_ScheduleAccountDeletion
 

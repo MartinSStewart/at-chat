@@ -127,7 +127,7 @@ import Ui.Keyed
 import Ui.Lazy
 import Ui.Prose
 import Ui.Table
-import User exposing (EmbedVisibility(..), FrontendCurrentUser, FrontendUser, LocalUser, NotificationLevel(..))
+import User exposing (DeletedMessageVisibility(..), EmbedVisibility(..), FrontendCurrentUser, FrontendUser, LocalUser, NotificationLevel(..))
 import UserColor exposing (UserColor)
 import UserSession exposing (ChannelHeaderTab(..), DiscordFrontendUser, PreviouslyLastViewedMessage(..), Viewing(..))
 import VisibleMessages exposing (VisibleMessages)
@@ -4667,7 +4667,7 @@ conversationViewHelper lastViewedIndex guildOrDmIdNoThread maybeUrlMessageId cha
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else
@@ -5061,7 +5061,7 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else
@@ -5494,7 +5494,7 @@ threadConversationViewHelper lastViewedIndex guildOrDmIdNoThread threadId maybeU
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else
@@ -5727,7 +5727,7 @@ discordThreadConversationViewHelper lastViewedIndex currentDiscordUserId guildOr
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else
@@ -13603,7 +13603,7 @@ slackThreadConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmId
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else
@@ -13886,7 +13886,7 @@ slackConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmIdNoThre
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    if Message.isDeleted message && not (SeqDict.member messageId channel.threads) then
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member messageId channel.threads) then
                         ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
                     else

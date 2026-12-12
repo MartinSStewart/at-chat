@@ -158,7 +158,7 @@ import Touch exposing (Drag, Touch)
 import TwoFactorAuthentication exposing (TwoFactorAuthentication, TwoFactorAuthenticationSetup, TwoFactorState)
 import Ui.Anim
 import Url exposing (Url)
-import User exposing (BackendUser, EmailNotifications, EmbedVisibility, FrontendCurrentUser, FrontendUser, NotificationLevel)
+import User exposing (BackendUser, DeletedMessageVisibility, EmailNotifications, EmbedVisibility, FrontendCurrentUser, FrontendUser, NotificationLevel)
 import UserAgent exposing (UserAgent)
 import UserColor exposing (UserColor)
 import UserSession exposing (ChannelHeaderTab, DiscordFrontendUser, FrontendUserSession, NotificationMode, SlackFrontendUser, ToBeFilledInByBackend, UserOptionSection, UserSession)
@@ -702,6 +702,7 @@ type FrontendMsg_
     | SelectedNotificationMode NotificationMode
     | SelectedEmailNotifications EmailNotifications
     | SelectedEmbedVisibility EmbedVisibility
+    | SelectedDeletedMessageVisibility DeletedMessageVisibility
     | PressedDeleteAccount
     | PressedAccountDeletionBanner
     | PressedCloseAccountDeletionBanner
@@ -1468,6 +1469,7 @@ type LocalChange
     | Local_SetSheepGameQuestions (IdArray QuestionId UserSession.SheepGameQuestion)
     | Local_SetEmailNotifications EmailNotifications
     | Local_SetEmbedVisibility EmbedVisibility
+    | Local_SetDeletedMessageVisibility DeletedMessageVisibility
     | Local_ScheduleAccountDeletion Time.Posix
     | Local_CancelAccountDeletion
     | Local_RegisterPushSubscription Time.Posix RegisterPushSubscription

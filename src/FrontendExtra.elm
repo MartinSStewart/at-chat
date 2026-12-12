@@ -340,6 +340,9 @@ pendingChangesText localChange =
         Local_SetEmbedVisibility _ ->
             Just "Set embed visibility"
 
+        Local_SetDeletedMessageVisibility _ ->
+            Just "Set deleted message visibility"
+
         Local_ScheduleAccountDeletion _ ->
             Just "Scheduled account deletion"
 
@@ -3432,6 +3435,9 @@ isPressMsg msg =
         SelectedEmbedVisibility _ ->
             True
 
+        SelectedDeletedMessageVisibility _ ->
+            True
+
         PressedDeleteAccount ->
             True
 
@@ -5418,6 +5424,14 @@ changeUpdate localMsg local =
                             local.localUser
                     in
                     { local | localUser = { localUser | user = User.setEmbedVisibility embedVisibility localUser.user } }
+
+                Local_SetDeletedMessageVisibility deletedMessageVisibility ->
+                    let
+                        localUser : LocalUser
+                        localUser =
+                            local.localUser
+                    in
+                    { local | localUser = { localUser | user = User.setDeletedMessageVisibility deletedMessageVisibility localUser.user } }
 
                 Local_ScheduleAccountDeletion deleteAt ->
                     let

@@ -3375,6 +3375,17 @@ updateLoaded msg model =
                 )
                 model
 
+        SelectedDeletedMessageVisibility deletedMessageVisibility ->
+            FrontendExtra.updateLoggedIn
+                (\loggedIn ->
+                    FrontendExtra.handleLocalChange
+                        model.time
+                        (Local_SetDeletedMessageVisibility deletedMessageVisibility |> Just)
+                        loggedIn
+                        Command.none
+                )
+                model
+
         PressedDeleteAccount ->
             FrontendExtra.updateLoggedIn
                 (\loggedIn ->

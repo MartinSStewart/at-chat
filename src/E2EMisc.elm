@@ -209,7 +209,8 @@ reactionPopupNamesEmojiTest config =
 
 
 {-| Deleted messages leave nothing behind in the conversation, unless a thread hangs off one,
-in which case the placeholder stays so the thread can still be opened.
+in which case the placeholder stays so the thread can still be opened. A user setting brings
+the placeholders back, for that user only.
 -}
 deletedMessagesAreHiddenTest :
     T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
@@ -228,7 +229,7 @@ deletedMessagesAreHiddenTest config =
                 ]
     in
     E2EHelper.startTest
-        "Deleted messages are hidden unless they started a thread"
+        "Deleted messages are hidden unless they started a thread or the user wants them shown"
         E2EHelper.startTime
         config
         [ E2EHelper.connectTwoUsersAndJoinNewGuild
@@ -252,6 +253,13 @@ deletedMessagesAreHiddenTest config =
                             |> Test.Html.Query.count (Expect.equal 1)
                     )
                 , user.checkView 0 (Test.Html.Query.has [ Test.Html.Selector.exactText "Stays" ])
+                , user.click 100 (Dom.id "guild_showUserOptions")
+                , -- Each option's click handler is on a wrapper elm-ui gives no id, so this picks the
+                  -- option after the selected one with the keyboard instead.
+                  user.keyUp 100 (Dom.id "userOptions_deletedMessageVisibility") "ArrowDown" []
+                , user.click 100 (Dom.id "userOptions_closeUserOptions")
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.id "guild_message_2" ])
+                , admin.checkView 0 (Test.Html.Query.hasNot [ Test.Html.Selector.id "guild_message_2" ])
                 ]
             )
         ]

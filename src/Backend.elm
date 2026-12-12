@@ -7164,6 +7164,22 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                             )
                         )
 
+                Local_SetDeletedMessageVisibility deletedMessageVisibility ->
+                    BackendExtra.asUser
+                        model
+                        sessionId
+                        (\session user ->
+                            ( { model
+                                | users =
+                                    NonemptyDict.insert
+                                        session.userId
+                                        (User.setDeletedMessageVisibility deletedMessageVisibility user)
+                                        model.users
+                              }
+                            , Lamdera.sendToFrontend clientId (LocalChangeResponse changeId localMsg)
+                            )
+                        )
+
                 Local_ScheduleAccountDeletion _ ->
                     BackendExtra.asUser
                         model

@@ -1,6 +1,7 @@
 module User exposing
     ( BackendUser
     , BackendUserStatus(..)
+    , DeletedMessageVisibility(..)
     , EmailNotifications(..)
     , EmbedVisibility(..)
     , FrontendCurrentUser
@@ -40,6 +41,7 @@ module User exposing
     , profileImageSize
     , redactPrivateKeys
     , setColor
+    , setDeletedMessageVisibility
     , setDiscordGuildNotificationLevel
     , setDomainWhitelist
     , setEmailNotifications
@@ -122,6 +124,7 @@ type alias BackendUser =
     , createdAt : Time.Posix
     , emailNotifications : EmailNotifications
     , embedVisibility : EmbedVisibility
+    , deletedMessageVisibility : DeletedMessageVisibility
     , lastEmailNotification : Time.Posix
     , lastViewedMessage : SeqDict AnyGuildOrDmId (Id ChannelMessageId)
     , lastViewedThreadMessage : SeqDict ( AnyGuildOrDmId, Id ChannelMessageId ) (Id ThreadMessageId)
@@ -257,6 +260,11 @@ setEmailNotifications emailNotifications user =
     { user | emailNotifications = emailNotifications }
 
 
+setDeletedMessageVisibility : DeletedMessageVisibility -> { a | deletedMessageVisibility : DeletedMessageVisibility } -> { a | deletedMessageVisibility : DeletedMessageVisibility }
+setDeletedMessageVisibility deletedMessageVisibility user =
+    { user | deletedMessageVisibility = deletedMessageVisibility }
+
+
 setEmbedVisibility : EmbedVisibility -> { a | embedVisibility : EmbedVisibility } -> { a | embedVisibility : EmbedVisibility }
 setEmbedVisibility embedVisibility user =
     { user | embedVisibility = embedVisibility }
@@ -299,6 +307,7 @@ type alias FrontendCurrentUser =
     , createdAt : Time.Posix
     , emailNotifications : EmailNotifications
     , embedVisibility : EmbedVisibility
+    , deletedMessageVisibility : DeletedMessageVisibility
     , lastEmailNotification : Time.Posix
     , lastViewedMessage : SeqDict AnyGuildOrDmId (Id ChannelMessageId)
     , lastViewedThreadMessage : SeqDict ( AnyGuildOrDmId, Id ChannelMessageId ) (Id ThreadMessageId)
@@ -436,6 +445,7 @@ init createdAt name email userIsAdmin =
     , createdAt = createdAt
     , emailNotifications = NeverNotifyMe
     , embedVisibility = ShowEmbeds
+    , deletedMessageVisibility = HideDeletedMessages
     , lastEmailNotification = createdAt
     , lastViewedMessage = SeqDict.empty
     , lastViewedThreadMessage = SeqDict.empty
@@ -929,6 +939,11 @@ type EmbedVisibility
     | HideEmbeds
 
 
+type DeletedMessageVisibility
+    = ShowDeletedMessages
+    | HideDeletedMessages
+
+
 {-| User containing only publicly visible data
 -}
 type alias FrontendUser =
@@ -1051,6 +1066,7 @@ backendToFrontendCurrent email user =
     , createdAt = user.createdAt
     , emailNotifications = user.emailNotifications
     , embedVisibility = user.embedVisibility
+    , deletedMessageVisibility = user.deletedMessageVisibility
     , lastEmailNotification = user.lastEmailNotification
     , lastViewedMessage = user.lastViewedMessage
     , lastViewedThreadMessage = user.lastViewedThreadMessage

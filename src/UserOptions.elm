@@ -465,6 +465,15 @@ view windowSize textInputFocus time local loggedIn loaded model =
                         , ( User.HideEmbeds, "Don't show embeds" )
                         ]
                         |> Ui.el [ Ui.paddingXY 16 0 ]
+                    , MyUi.radioColumn
+                        (Dom.id "userOptions_deletedMessageVisibility")
+                        SelectedDeletedMessageVisibility
+                        (Just local.localUser.user.deletedMessageVisibility)
+                        (Ui.text "Deleted messages")
+                        [ ( User.HideDeletedMessages, "Hide deleted messages" )
+                        , ( User.ShowDeletedMessages, "Show where a message was deleted" )
+                        ]
+                        |> Ui.el [ Ui.paddingXY 16 0 ]
                     , Ui.column
                         [ Ui.spacing 8 ]
                         (Ui.el [ Ui.Font.bold, Ui.paddingXY 16 0 ] (Ui.text "Color")
