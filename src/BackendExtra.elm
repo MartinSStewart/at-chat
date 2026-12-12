@@ -3801,6 +3801,9 @@ toBackendLog toBackend =
                 Local_SetE2eeRisksAccepted _ ->
                     ToBackendLog_Local_SetE2eeRisksAccepted
 
+                Local_SetGuildOrder _ ->
+                    ToBackendLog_Local_SetGuildOrder
+
                 Local_AcceptE2ee _ _ _ ->
                     ToBackendLog_Local_AcceptE2ee
 

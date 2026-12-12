@@ -21,6 +21,7 @@ module Types exposing
     , FrontendModel_(..)
     , FrontendMsg
     , FrontendMsg_(..)
+    , GuildOrderDrag
     , ImportChannelError(..)
     , ImportChannelStatus(..)
     , InitialLoadRequest(..)
@@ -108,7 +109,7 @@ import FileStatus exposing (Attachment, BackendFileData, FileData, FileDataWithI
 import Game
 import Go
 import GuildName exposing (GuildName)
-import Id exposing (AnyGuildOrDmId, ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId, ExportChannelId, GamePublicId, GuildId, GuildOrDmId, Id, InviteLinkId, QuestionId, SlackGuildOrDmId, StickerId, ThreadMessageId, ThreadRoute, ThreadRouteWithMaybeMessage, ThreadRouteWithMessage, UserId, Viewing_DiscordDmId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId, ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId, ExportChannelId, GamePublicId, GuildId, GuildOrDmId, Id, InviteLinkId, QuestionId, SlackGuildOrDmId, StickerId, ThreadMessageId, ThreadRoute, ThreadRouteWithMaybeMessage, ThreadRouteWithMessage, UserId, Viewing_DiscordDmId, Viewing_DmId)
 import IdArray exposing (IdArray)
 import ImageEditor
 import ImageViewer
@@ -404,6 +405,18 @@ type alias UserOptionsModel =
     , removedSlackTeams : SeqSet (Slack.Id Slack.TeamId)
     , pressedSubmitSlackData : Bool
     , linkSlackResult : Maybe LinkSlackResult
+    , guildOrderDrag : Maybe GuildOrderDrag
+    }
+
+
+{-| A guild being dragged to a new place in the guild order list. The y coordinates are
+clientY, in CSS pixels.
+-}
+type alias GuildOrderDrag =
+    { guildId : AnyGuildId
+    , startIndex : Int
+    , startY : Float
+    , currentY : Float
     }
 
 
@@ -702,6 +715,9 @@ type FrontendMsg_
     | SelectedNotificationMode NotificationMode
     | SelectedEmailNotifications EmailNotifications
     | SelectedEmbedVisibility EmbedVisibility
+    | PointerDownGuildOrderHandle AnyGuildId Float
+    | PointerMovedGuildOrder Float
+    | PointerUpGuildOrder
     | PressedDeleteAccount
     | PressedAccountDeletionBanner
     | PressedCloseAccountDeletionBanner
@@ -1393,6 +1409,7 @@ type ServerChange
     | Server_SetMuteDiscordChannel (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) IsMuted
     | Server_SetMuteDiscordThread (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) (Id ChannelMessageId) IsMuted
     | Server_SetMuteGuild (Id GuildId) IsMuted
+    | Server_SetGuildOrder (List AnyGuildId)
     | Server_SetMuteDiscordGuild (Discord.Id Discord.GuildId) IsMuted
     | Server_SetMuteSlackWorkspace (Slack.Id Slack.TeamId) IsMuted
     | Server_SetMuteSlackChannel (Slack.Id Slack.TeamId) (Slack.Id Slack.ChannelId) IsMuted
@@ -1503,6 +1520,7 @@ type LocalChange
     | Local_DisableE2ee Viewing_DmId (ToBeFilledInByBackend ChannelDataToDecrypt)
     | Local_DecryptOldMessages Viewing_DmId Time.Posix (List ( ThreadRouteWithMessage, MessageContent (Id UserId) (Id ChannelId) ))
     | Local_SetE2eeRisksAccepted Bool
+    | Local_SetGuildOrder (List AnyGuildId)
     | Local_AcceptE2ee Viewing_DmId Time.Posix (ToBeFilledInByBackend (SeqDict Viewing_DmId ChannelDataToEncrypt))
     | -- The second ciphertext is the line the recipient's push notification shows. The
       -- server can't write one for a message it can't read, so the sender encrypts it too.

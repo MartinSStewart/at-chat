@@ -3071,6 +3071,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                 Local_SetE2eeRisksAccepted _ ->
                     False
 
+                Local_SetGuildOrder _ ->
+                    False
+
                 Local_AcceptE2ee _ _ _ ->
                     True
 
@@ -3382,6 +3385,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                             True
 
                         Types.Server_SetMuteGuild _ _ ->
+                            True
+
+                        Types.Server_SetGuildOrder _ ->
                             True
 
                         Types.Server_SetMuteDiscordGuild _ _ ->
@@ -3804,6 +3810,7 @@ allAttackerLocalChanges =
     , Local_DisableE2ee { otherUserId = Broadcast.adminUserId } EmptyPlaceholder
     , Local_DecryptOldMessages { otherUserId = Broadcast.adminUserId } (Time.millisToPosix 0) []
     , Local_SetE2eeRisksAccepted True
+    , Local_SetGuildOrder []
     , Local_AcceptE2ee { otherUserId = Broadcast.adminUserId } startTime EmptyPlaceholder
     , Local_SendEncryptedMessage
         startTime

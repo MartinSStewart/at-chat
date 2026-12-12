@@ -428,6 +428,7 @@ tests discordOp0Ready discordOp0ReadySupplemental discordStickerPacks atUserIcon
     , E2EMisc.exportDmChannelTest normalConfig
     , E2EMisc.largePasteBecomesAttachment nonImageUploadConfig
     , E2EMisc.leaveGuildTest normalConfig
+    , E2EMisc.guildOrderTest normalConfig
     , E2EMisc.profileImageOpensDm normalConfig
     , E2EMisc.reactionPopupNamesEmojiTest normalConfig
     , E2EMisc.reactionPopupOnLongPressTest normalConfig

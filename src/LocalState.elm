@@ -138,6 +138,7 @@ module LocalState exposing
     , guildOrDmIdToLatestMessages
     , guildOrDmIdToMessage
     , guildOrDmIdToMessagesCount
+    , guildOrder
     , guildToFrontend
     , guildToFrontendForUser
     , incrementLastViewedMessageBackend
@@ -210,7 +211,7 @@ import Encryption exposing (BytesHash, EncryptedData)
 import FileStatus exposing (BackendFileData, FileHash, PeerToPeerId)
 import Game
 import GuildName exposing (GuildName)
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId, Viewing_SlackDmId)
+import Id exposing (AnyGuildId(..), AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId, Viewing_SlackDmId)
 import IdArray exposing (IdArray)
 import LinkedAndOtherDiscordUsers
 import List.Extra
@@ -2374,6 +2375,31 @@ memberPosted userId time guild =
                 guild.membersAndOwner
         , lastTypedAt = SeqDict.remove userId guild.lastTypedAt
     }
+
+
+{-| The guilds, Discord guilds and Slack workspaces in the order the guild column shows them.
+The user's chosen order comes first, then anything it doesn't mention (such as a guild joined
+since) in the order they were added.
+-}
+guildOrder : LocalState -> List AnyGuildId
+guildOrder local =
+    let
+        allGuilds : List AnyGuildId
+        allGuilds =
+            List.map AnyGuild_Guild (SeqDict.keys local.guilds)
+                ++ List.map AnyGuild_Slack (SeqDict.keys local.slackWorkspaces)
+                ++ List.map AnyGuild_Discord (SeqDict.keys local.discordGuilds)
+
+        allGuildsSet : SeqSet AnyGuildId
+        allGuildsSet =
+            SeqSet.fromList allGuilds
+
+        ordered : SeqSet AnyGuildId
+        ordered =
+            List.filter (\guildId -> SeqSet.member guildId allGuildsSet) local.localUser.user.guildOrder
+                |> SeqSet.fromList
+    in
+    SeqSet.toList ordered ++ List.filter (\guildId -> not (SeqSet.member guildId ordered)) allGuilds
 
 
 announcementChannel : { a | channels : SeqDict (Id ChannelId) b } -> Id ChannelId

@@ -79,7 +79,7 @@ import FileStatus exposing (FileHash)
 import GuildIcon
 import Html exposing (Html)
 import Html.Attributes
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId)
 import Json.Decode
 import LinkedAndOtherDiscordUsers exposing (DiscordFrontendCurrentUser, LinkedAndOtherDiscordUsers)
 import Message exposing (MessageContent)
@@ -151,6 +151,8 @@ type alias BackendUser =
       -- account rather than per conversation so that it is only answered once.
       e2eeRisksAccepted : Bool
     , deleteAccountAt : Maybe Time.Posix
+    , -- The order of the guild column. Guilds that aren't listed go after the ones that are.
+      guildOrder : List AnyGuildId
     }
 
 
@@ -324,6 +326,8 @@ type alias FrontendCurrentUser =
     , publicKey : Maybe X25519.PublicKey
     , e2eeRisksAccepted : Bool
     , deleteAccountAt : Maybe Time.Posix
+    , -- The order of the guild column. Guilds that aren't listed go after the ones that are.
+      guildOrder : List AnyGuildId
     }
 
 
@@ -461,6 +465,7 @@ init createdAt name email userIsAdmin =
     , publicKey = Nothing
     , e2eeRisksAccepted = False
     , deleteAccountAt = Nothing
+    , guildOrder = []
     }
 
 
@@ -1076,6 +1081,7 @@ backendToFrontendCurrent email user =
     , publicKey = user.publicKey
     , e2eeRisksAccepted = user.e2eeRisksAccepted
     , deleteAccountAt = user.deleteAccountAt
+    , guildOrder = user.guildOrder
     }
 
 

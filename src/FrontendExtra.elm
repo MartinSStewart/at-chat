@@ -99,7 +99,7 @@ import Html exposing (Html)
 import Html.Attributes
 import Html.Events
 import Icons
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
 import ImageEditor
 import ImageViewer
 import Json.Decode
@@ -480,6 +480,9 @@ pendingChangesText localChange =
 
         Local_SetE2eeRisksAccepted _ ->
             Just "Accepted the end-to-end encryption risks"
+
+        Local_SetGuildOrder _ ->
+            Just "Changed the guild order"
 
         Local_AcceptE2ee _ _ _ ->
             Just "Started end-to-end encryption"
@@ -3432,6 +3435,15 @@ isPressMsg msg =
         SelectedEmbedVisibility _ ->
             True
 
+        PointerDownGuildOrderHandle _ _ ->
+            False
+
+        PointerMovedGuildOrder _ ->
+            False
+
+        PointerUpGuildOrder ->
+            False
+
         PressedDeleteAccount ->
             True
 
@@ -5723,6 +5735,9 @@ changeUpdate localMsg local =
                     in
                     { local | localUser = { localUser | user = { user | e2eeRisksAccepted = isAccepted } } }
 
+                Local_SetGuildOrder guildOrder ->
+                    setGuildOrder guildOrder local
+
                 Local_EncryptOldMessages { otherUserId } messages ->
                     { local
                         | dmChannels =
@@ -7492,6 +7507,9 @@ changeUpdate localMsg local =
                 Server_SetMuteGuild guildId isMuted ->
                     setMuteGuild guildId isMuted local
 
+                Server_SetGuildOrder guildOrder ->
+                    setGuildOrder guildOrder local
+
                 Server_SetMuteDiscordGuild guildId isMuted ->
                     setMuteDiscordGuild guildId isMuted local
 
@@ -7705,6 +7723,20 @@ joinCallHelper userId time alreadyInCall roomId calls2 local =
                             local.guilds
                     , localUser = { localUser | user = user2, currentlyViewing = currentlyViewing2 }
                 }
+
+
+setGuildOrder : List AnyGuildId -> LocalState -> LocalState
+setGuildOrder guildOrder local =
+    let
+        localUser : LocalUser
+        localUser =
+            local.localUser
+
+        user : FrontendCurrentUser
+        user =
+            localUser.user
+    in
+    { local | localUser = { localUser | user = { user | guildOrder = guildOrder } } }
 
 
 setMuteGuild : Id GuildId -> IsMuted -> LocalState -> LocalState

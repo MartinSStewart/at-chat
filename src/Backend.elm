@@ -44,7 +44,7 @@ import FileStatus exposing (Attachment, FileData, FileHash, FileId, PeerToPeerId
 import Game
 import Go
 import GuildName
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), ExportChannelId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), ExportChannelId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DmId)
 import IdArray exposing (IdArray)
 import ImageEditor
 import Lamdera as LamderaCore
@@ -3155,6 +3155,13 @@ maxWebsocketCloseEvents =
 maxConnectionsPerSession : Int
 maxConnectionsPerSession =
     5
+
+
+{-| More than anyone is a member of, so that a user can't fill their account with junk.
+-}
+maxGuildOrderLength : Int
+maxGuildOrderLength =
+    1000
 
 
 {-| Lamdera.onDisconnect doesn't always fire, which leaves connections behind that will never go
@@ -8354,6 +8361,33 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 session
                                 dmChannelId
                                 dmChannel
+                        )
+
+                Local_SetGuildOrder guildOrder ->
+                    BackendExtra.asUser
+                        model
+                        sessionId
+                        (\session user ->
+                            let
+                                guildOrder2 : List AnyGuildId
+                                guildOrder2 =
+                                    SeqSet.fromList guildOrder |> SeqSet.toList |> List.take maxGuildOrderLength
+                            in
+                            ( { model
+                                | users =
+                                    NonemptyDict.insert session.userId { user | guildOrder = guildOrder2 } model.users
+                              }
+                            , Command.batch
+                                [ LocalChangeResponse changeId (Local_SetGuildOrder guildOrder2)
+                                    |> Lamdera.sendToFrontend clientId
+                                , Broadcast.toUser
+                                    (Just clientId)
+                                    Nothing
+                                    session.userId
+                                    (Server_SetGuildOrder guildOrder2 |> ServerChange)
+                                    model
+                                ]
+                            )
                         )
 
                 Local_SetE2eeRisksAccepted isAccepted ->

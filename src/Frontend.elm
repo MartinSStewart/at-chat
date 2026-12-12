@@ -47,7 +47,7 @@ import GuildColumn
 import GuildName
 import Html exposing (Html)
 import Html.Attributes
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildOrDmId(..), Id, SlackGuildOrDmId(..), ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildOrDmId(..), Id, SlackGuildOrDmId(..), ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
 import ImageEditor
 import ImageViewer
 import Json.Decode
@@ -3372,6 +3372,92 @@ updateLoaded msg model =
                         (Local_SetEmbedVisibility embedVisibility |> Just)
                         loggedIn
                         Command.none
+                )
+                model
+
+        PointerDownGuildOrderHandle guildId clientY ->
+            FrontendExtra.updateLoggedIn
+                (\loggedIn ->
+                    case loggedIn.userOptions of
+                        Just userOptions ->
+                            case List.Extra.elemIndex guildId (LocalState.guildOrder (Local.model loggedIn.localState)) of
+                                Just index ->
+                                    ( { loggedIn
+                                        | userOptions =
+                                            Just
+                                                { userOptions
+                                                    | guildOrderDrag =
+                                                        Just { guildId = guildId, startIndex = index, startY = clientY, currentY = clientY }
+                                                }
+                                      }
+                                    , Command.none
+                                    )
+
+                                Nothing ->
+                                    ( loggedIn, Command.none )
+
+                        Nothing ->
+                            ( loggedIn, Command.none )
+                )
+                model
+
+        PointerMovedGuildOrder clientY ->
+            FrontendExtra.updateLoggedIn
+                (\loggedIn ->
+                    case loggedIn.userOptions of
+                        Just userOptions ->
+                            case userOptions.guildOrderDrag of
+                                Just drag ->
+                                    ( { loggedIn
+                                        | userOptions =
+                                            Just { userOptions | guildOrderDrag = Just { drag | currentY = clientY } }
+                                      }
+                                    , Command.none
+                                    )
+
+                                Nothing ->
+                                    ( loggedIn, Command.none )
+
+                        Nothing ->
+                            ( loggedIn, Command.none )
+                )
+                model
+
+        PointerUpGuildOrder ->
+            FrontendExtra.updateLoggedIn
+                (\loggedIn ->
+                    case loggedIn.userOptions of
+                        Just userOptions ->
+                            case userOptions.guildOrderDrag of
+                                Just drag ->
+                                    let
+                                        oldGuildOrder : List AnyGuildId
+                                        oldGuildOrder =
+                                            LocalState.guildOrder (Local.model loggedIn.localState)
+
+                                        newGuildOrder : List AnyGuildId
+                                        newGuildOrder =
+                                            UserOptions.draggedGuildOrder drag oldGuildOrder
+
+                                        loggedIn2 : LoggedIn2
+                                        loggedIn2 =
+                                            { loggedIn | userOptions = Just { userOptions | guildOrderDrag = Nothing } }
+                                    in
+                                    if newGuildOrder == oldGuildOrder then
+                                        ( loggedIn2, Command.none )
+
+                                    else
+                                        FrontendExtra.handleLocalChange
+                                            model.time
+                                            (Local_SetGuildOrder newGuildOrder |> Just)
+                                            loggedIn2
+                                            Command.none
+
+                                Nothing ->
+                                    ( loggedIn, Command.none )
+
+                        Nothing ->
+                            ( loggedIn, Command.none )
                 )
                 model
 
