@@ -1771,6 +1771,176 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
             )
         ]
     , E2EHelper.startTest
+        "Banning a Discord user with message deletion deletes their recent messages"
+        E2EHelper.startTime
+        normalConfig
+        [ E2EHelper.linkDiscordAndLogin
+            E2EHelper.sessionId0
+            (PersonName.toString Backend.adminUser.name)
+            E2EHelper.adminEmail
+            False
+            discordOp0Ready
+            discordOp0ReadySupplemental
+            (\user ->
+                [ user.click 100 (Dom.id "guild_openDiscordGuild_705745250815311942")
+                , user.click 100 (Dom.id "guild_openChannel_1072828564317159465")
+                , E2EHelper.andThenWebsocket 120
+                    (\connection _ ->
+                        [ -- Older than the hour of messages the ban deletes
+                          T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":3,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"1969-12-31T00:00:00.000000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950310\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Written long ago\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":4,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:52:35.803000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950311\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the channel\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_UPDATE\",\"s\":5,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:52:35.803000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950311\",\"flags\":32,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the channel\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"THREAD_CREATE\",\"s\":6,\"op\":0,\"d\":{\"type\":11,\"total_message_sent\":0,\"thread_metadata\":{\"locked\":false,\"create_timestamp\":\"2026-08-01T12:54:50.821532+00:00\",\"auto_archive_duration\":4320,\"archived\":false,\"archive_timestamp\":\"2026-08-01T12:54:50.821532+00:00\"},\"rate_limit_per_user\":0,\"parent_id\":\"1072828564317159465\",\"owner_id\":\"161098476632014848\",\"name\":\"Spam in the channel\",\"message_count\":0,\"member_count\":1,\"last_message_id\":null,\"id\":\"1533095101817950311\",\"guild_id\":\"705745250815311942\",\"flags\":0}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":7,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:54:51.284000+00:00\",\"position\":0,\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095670066712636\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the thread\",\"components\":[],\"channel_type\":11,\"channel_id\":\"1533095101817950311\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":8,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:55:00.000000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095710000000000\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Written by someone else\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at28727\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"184437096813953035\",\"global_name\":\"AT2\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"7c40cb63ea11096169c5a4dcb5825a3d\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , checkDiscordChannelAMessages [ "Written long ago", "Spam in the channel", "Written by someone else" ]
+                        , checkDiscordChannelAThreads [ ( 1, [ "Spam in the thread" ] ) ]
+                        , T.connectFrontend
+                            100
+                            E2EHelper.sessionId0
+                            (Route.encode
+                                (Route.DiscordGuildRoute
+                                    { currentDiscordUserId = E2EHelper.currentDiscordUserId
+                                    , guildId = E2EHelper.botTestGuild
+                                    , channelRoute =
+                                        Route.DiscordChannel_ChannelRoute
+                                            E2EHelper.botTestGuild_ChannelA
+                                            (Route.ViewThreadWithFriends (Id.fromInt 1) Nothing HideChannelSettings)
+                                            Nothing
+                                    , channelsVisible = Route.ChannelsHiddenOnMobile
+                                    , overlay = Nothing
+                                    }
+                                )
+                            )
+                            E2EHelper.desktopWindow
+                            (\threadViewer ->
+                                [ T.andThen
+                                    10
+                                    (\data -> [ threadViewer.portEvent 10 "load_startup_data_from_js" (E2EHelper.startupDataJson data.time E2EHelper.firefoxDesktop) ])
+                                , threadViewer.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Spam in the thread" ])
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Spam in the channel" ])
+                                , T.websocketSendString
+                                    100
+                                    connection
+                                    "{\"t\":\"GUILD_BAN_ADD\",\"s\":9,\"op\":0,\"d\":{\"user\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"guild_id\":\"705745250815311942\",\"delete_message_secs\":3600}}"
+                                , checkDiscordChannelAMessages [ "Written long ago", "<deleted message>", "Written by someone else" ]
+                                , checkDiscordChannelAThreads [ ( 1, [ "<deleted message>" ] ) ]
+                                , user.checkView 100 (Test.Html.Query.hasNot [ Test.Html.Selector.exactText "Spam in the channel" ])
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Written long ago" ])
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Written by someone else" ])
+                                , threadViewer.checkView 100 (Test.Html.Query.hasNot [ Test.Html.Selector.exactText "Spam in the thread" ])
+                                ]
+                            )
+                        ]
+                    )
+                ]
+            )
+        ]
+    , E2EHelper.startTest
+        "Discord messages deleted or edited in a thread update open thread views"
+        E2EHelper.startTime
+        normalConfig
+        [ E2EHelper.linkDiscordAndLogin
+            E2EHelper.sessionId0
+            (PersonName.toString Backend.adminUser.name)
+            E2EHelper.adminEmail
+            False
+            discordOp0Ready
+            discordOp0ReadySupplemental
+            (\user ->
+                [ user.click 100 (Dom.id "guild_openDiscordGuild_705745250815311942")
+                , user.click 100 (Dom.id "guild_openChannel_1072828564317159465")
+                , E2EHelper.andThenWebsocket 120
+                    (\connection _ ->
+                        [ -- Older than the hour of messages the ban deletes
+                          T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":3,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"1969-12-31T00:00:00.000000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950310\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Written long ago\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":4,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:52:35.803000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950311\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the channel\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_UPDATE\",\"s\":5,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:52:35.803000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095101817950311\",\"flags\":32,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the channel\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"THREAD_CREATE\",\"s\":6,\"op\":0,\"d\":{\"type\":11,\"total_message_sent\":0,\"thread_metadata\":{\"locked\":false,\"create_timestamp\":\"2026-08-01T12:54:50.821532+00:00\",\"auto_archive_duration\":4320,\"archived\":false,\"archive_timestamp\":\"2026-08-01T12:54:50.821532+00:00\"},\"rate_limit_per_user\":0,\"parent_id\":\"1072828564317159465\",\"owner_id\":\"161098476632014848\",\"name\":\"Spam in the channel\",\"message_count\":0,\"member_count\":1,\"last_message_id\":null,\"id\":\"1533095101817950311\",\"guild_id\":\"705745250815311942\",\"flags\":0}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":7,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:54:51.284000+00:00\",\"position\":0,\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095670066712636\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Spam in the thread\",\"components\":[],\"channel_type\":11,\"channel_id\":\"1533095101817950311\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , T.websocketSendString
+                            100
+                            connection
+                            "{\"t\":\"MESSAGE_CREATE\",\"s\":8,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:55:00.000000+00:00\",\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095710000000000\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":null,\"content\":\"Written by someone else\",\"components\":[],\"channel_type\":0,\"channel_id\":\"1072828564317159465\",\"author\":{\"username\":\"at28727\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"184437096813953035\",\"global_name\":\"AT2\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"7c40cb63ea11096169c5a4dcb5825a3d\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                        , checkDiscordChannelAMessages [ "Written long ago", "Spam in the channel", "Written by someone else" ]
+                        , checkDiscordChannelAThreads [ ( 1, [ "Spam in the thread" ] ) ]
+                        , T.connectFrontend
+                            100
+                            E2EHelper.sessionId0
+                            (Route.encode
+                                (Route.DiscordGuildRoute
+                                    { currentDiscordUserId = E2EHelper.currentDiscordUserId
+                                    , guildId = E2EHelper.botTestGuild
+                                    , channelRoute =
+                                        Route.DiscordChannel_ChannelRoute
+                                            E2EHelper.botTestGuild_ChannelA
+                                            (Route.ViewThreadWithFriends (Id.fromInt 1) Nothing HideChannelSettings)
+                                            Nothing
+                                    , channelsVisible = Route.ChannelsHiddenOnMobile
+                                    , overlay = Nothing
+                                    }
+                                )
+                            )
+                            E2EHelper.desktopWindow
+                            (\threadViewer ->
+                                [ T.andThen
+                                    10
+                                    (\data -> [ threadViewer.portEvent 10 "load_startup_data_from_js" (E2EHelper.startupDataJson data.time E2EHelper.firefoxDesktop) ])
+                                , threadViewer.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Spam in the thread" ])
+                                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Spam in the channel" ])
+                                , T.websocketSendString
+                                    100
+                                    connection
+                                    "{\"t\":\"MESSAGE_UPDATE\",\"s\":9,\"op\":0,\"d\":{\"type\":0,\"tts\":false,\"timestamp\":\"2026-08-01T12:54:51.284000+00:00\",\"position\":0,\"pinned\":false,\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"id\":\"1533095670066712636\",\"flags\":0,\"embeds\":[],\"edited_timestamp\":\"2026-08-01T12:56:00.000000+00:00\",\"content\":\"Edited in the thread\",\"components\":[],\"channel_type\":11,\"channel_id\":\"1533095101817950311\",\"author\":{\"username\":\"at0232\",\"public_flags\":0,\"primary_guild\":null,\"id\":\"161098476632014848\",\"global_name\":\"AT\",\"display_name_styles\":null,\"discriminator\":\"0\",\"collectibles\":null,\"clan\":null,\"avatar_decoration_data\":null,\"avatar\":\"3d7b1aa7b5149fe06971b6dedf682d82\"},\"attachments\":[],\"guild_id\":\"705745250815311942\"}}"
+                                , checkDiscordChannelAThreads [ ( 1, [ "Edited in the thread" ] ) ]
+                                , threadViewer.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Edited in the thread" ])
+                                , T.websocketSendString
+                                    100
+                                    connection
+                                    "{\"t\":\"MESSAGE_DELETE\",\"s\":10,\"op\":0,\"d\":{\"id\":\"1533095670066712636\",\"channel_id\":\"1533095101817950311\",\"guild_id\":\"705745250815311942\"}}"
+                                , checkDiscordChannelAThreads [ ( 1, [ "<deleted message>" ] ) ]
+                                , threadViewer.checkView 100 (Test.Html.Query.hasNot [ Test.Html.Selector.exactText "Edited in the thread" ])
+                                ]
+                            )
+                        ]
+                    )
+                ]
+            )
+        ]
+    , E2EHelper.startTest
         "Linked Discord account subscribes to its guilds' threads instead of joining them"
         E2EHelper.startTime
         normalConfig

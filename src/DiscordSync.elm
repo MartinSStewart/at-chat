@@ -15,6 +15,7 @@ module DiscordSync exposing
     , handleCreateMessage
     , handleEditMessage
     , handleForumPostRenamed
+    , handleGuildBan
     , http
     , messageLinks
     , messagesAndLinks
@@ -529,7 +530,7 @@ handleDiscordGuildEditMessage guildId guild edit attachments model =
                               }
                             , Broadcast.toDiscordGuildChannel
                                 guildId
-                                edit.channelId
+                                channelId
                                 (Server_DiscordSendEditGuildMessage
                                     edit.timestamp
                                     edit.author.id
@@ -606,10 +607,10 @@ handleDiscordDeleteGuildMessage discordGuildId discordChannelId discordMessageId
                                                               }
                                                             , Broadcast.toDiscordGuildChannel
                                                                 discordGuildId
-                                                                discordChannelId
+                                                                channelId
                                                                 (Server_DiscordDeleteGuildMessage
                                                                     discordGuildId
-                                                                    discordChannelId
+                                                                    channelId
                                                                     (ViewThreadWithMessage threadId messageId)
                                                                     |> ServerChange
                                                                 )
@@ -633,6 +634,131 @@ handleDiscordDeleteGuildMessage discordGuildId discordChannelId discordMessageId
 
         Nothing ->
             ( model, Command.none )
+
+
+{-| Discord deletes a banned user's recent messages without sending MESSAGE\_DELETE for them, so the
+ban event is the only sign that they're gone.
+-}
+handleGuildBan : Discord.GuildBanAdd -> Time.Posix -> BackendModel -> ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
+handleGuildBan guildBanAdd time model =
+    case ( SeqDict.get guildBanAdd.guildId model.discordGuilds, guildBanAdd.deleteMessageSeconds ) of
+        ( Just guild, Included deleteMessageSeconds ) ->
+            let
+                deleteFrom : Time.Posix
+                deleteFrom =
+                    Duration.subtractFrom time (Duration.seconds (toFloat deleteMessageSeconds))
+
+                channelResults : List ( Discord.Id Discord.ChannelId, DiscordBackendChannel, List ThreadRouteWithMessage )
+                channelResults =
+                    List.map
+                        (\( channelId, channel ) ->
+                            let
+                                ( messages, deletedInChannel ) =
+                                    deleteMessagesSince guildBanAdd.userId deleteFrom channel.messages
+
+                                threadResults : List ( Id ChannelMessageId, DiscordBackendThread, List (Id ThreadMessageId) )
+                                threadResults =
+                                    List.map
+                                        (\( threadId, thread ) ->
+                                            let
+                                                ( threadMessages, deletedInThread ) =
+                                                    deleteMessagesSince guildBanAdd.userId deleteFrom thread.messages
+                                            in
+                                            ( threadId, { thread | messages = threadMessages }, deletedInThread )
+                                        )
+                                        (SeqDict.toList channel.threads)
+                            in
+                            ( channelId
+                            , { channel
+                                | messages = messages
+                                , threads =
+                                    List.foldl
+                                        (\( threadId, thread, _ ) threads -> SeqDict.insert threadId thread threads)
+                                        channel.threads
+                                        threadResults
+                              }
+                            , List.map NoThreadWithMessage deletedInChannel
+                                ++ List.concatMap
+                                    (\( threadId, _, deletedInThread ) ->
+                                        List.map (ViewThreadWithMessage threadId) deletedInThread
+                                    )
+                                    threadResults
+                            )
+                        )
+                        (SeqDict.toList guild.channels)
+            in
+            ( { model
+                | discordGuilds =
+                    SeqDict.insert
+                        guildBanAdd.guildId
+                        { guild
+                            | channels =
+                                List.foldl
+                                    (\( channelId, channel, _ ) channels -> SeqDict.insert channelId channel channels)
+                                    guild.channels
+                                    channelResults
+                        }
+                        model.discordGuilds
+              }
+            , List.concatMap
+                (\( channelId, _, deleted ) ->
+                    List.map
+                        (\threadRoute ->
+                            Broadcast.toDiscordGuildChannel
+                                guildBanAdd.guildId
+                                channelId
+                                (Server_DiscordDeleteGuildMessage guildBanAdd.guildId channelId threadRoute
+                                    |> ServerChange
+                                )
+                                model
+                        )
+                        deleted
+                )
+                channelResults
+                |> Command.batch
+            )
+
+        ( Just _, Missing ) ->
+            ( model, Command.none )
+
+        ( Nothing, _ ) ->
+            ( model, Command.none )
+
+
+deleteMessagesSince :
+    Discord.Id Discord.UserId
+    -> Time.Posix
+    -> IdArray messageId (Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    -> ( IdArray messageId (Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)), List (Id messageId) )
+deleteMessagesSince userId deleteFrom messages =
+    IdArray.foldlWithId
+        (\messageId message ( messages2, deleted ) ->
+            case message of
+                UserTextMessage data ->
+                    if data.createdBy == userId && Time.posixToMillis data.createdAt >= Time.posixToMillis deleteFrom then
+                        ( IdArray.set messageId (DeletedMessage data.createdAt) messages2, messageId :: deleted )
+
+                    else
+                        ( messages2, deleted )
+
+                EncryptedUserTextMessage _ ->
+                    ( messages2, deleted )
+
+                UserJoinedMessage _ _ _ _ ->
+                    ( messages2, deleted )
+
+                DeletedMessage _ ->
+                    ( messages2, deleted )
+
+                CallStarted _ ->
+                    ( messages2, deleted )
+
+                GameStarted _ ->
+                    ( messages2, deleted )
+        )
+        ( messages, [] )
+        messages
+        |> Tuple.mapSecond List.reverse
 
 
 deleteMessageHelper :
@@ -2554,6 +2680,9 @@ discordUserWebsocketMsg discordUserId discordMsg model =
                                     handleGuildMemberUpdate guildId guildMember model2
                             in
                             ( model3, cmd2 :: cmds )
+
+                        Discord.UserOutMsg_GuildBanAdd guildBanAdd ->
+                            ( model2, Task.perform (GotTimeForDiscordGuildBan guildBanAdd) Time.now :: cmds )
 
                         Discord.UserOutMsg_GuildMemberRemoveEvent guildId userId ->
                             ( case SeqDict.get guildId model2.discordGuilds of

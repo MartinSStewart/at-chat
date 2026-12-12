@@ -3444,6 +3444,9 @@ backendMsgLog msg =
         GotTimeForDiscordForumPostRenamed _ _ ->
             BackendMsgLog_GotTimeForDiscordForumPostRenamed
 
+        GotTimeForDiscordGuildBan _ _ ->
+            BackendMsgLog_GotTimeForDiscordGuildBan
+
         GotGuildMessageEmbed _ _ _ _ ->
             BackendMsgLog_GotGuildMessageEmbed
 

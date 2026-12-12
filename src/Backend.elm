@@ -1957,6 +1957,9 @@ updateHelper msg model =
         GotTimeForDiscordForumPostRenamed thread time ->
             DiscordSync.handleForumPostRenamed thread time model
 
+        GotTimeForDiscordGuildBan guildBanAdd time ->
+            DiscordSync.handleGuildBan guildBanAdd time model
+
         GotGuildMessageEmbed guildId channelId threadRouteWithMessage result ->
             case SeqDict.get guildId model.guilds of
                 Just guild ->
