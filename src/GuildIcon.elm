@@ -8,9 +8,11 @@ module GuildIcon exposing
     , discordLogo
     , discordNotificationView
     , discordUserView
+    , guildIcon
     , iconFontColor
     , notificationView
     , showFriendsButton
+    , size
     , slackNotificationView
     , slackView
     , userView

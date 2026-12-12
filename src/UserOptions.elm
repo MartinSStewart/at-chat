@@ -5,6 +5,9 @@ module UserOptions exposing
     , deleteAccountButtonId
     , discordBookmarkletId
     , domainWhitelistToString
+    , draggedGuildOrder
+    , guildOrderHandleId
+    , guildOrderRowHeight
     , init
     , loadingUserDataText
     , slackLinkLimitReachedText
@@ -24,9 +27,16 @@ import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Lamdera as Lamdera exposing (ClientId)
 import EmailAddress
 import Env
+import FileStatus exposing (FileHash)
+import GuildIcon exposing (ChannelNotificationType(..))
+import GuildName
+import Html
+import Html.Attributes
+import Html.Events
 import Icons
-import Id exposing (ChannelId, ChannelMessageId, Id, UserId)
+import Id exposing (AnyGuildId(..), ChannelId, ChannelMessageId, Id, UserId)
 import ImageEditor
+import Json.Decode
 import LinkedAndOtherDiscordUsers exposing (DiscordFrontendCurrentUser)
 import List.Nonempty exposing (Nonempty(..))
 import LocalState exposing (AdminStatus(..), LocalState)
@@ -48,7 +58,7 @@ import Slack
 import String.Nonempty exposing (NonemptyString(..))
 import Time
 import TwoFactorAuthentication
-import Types exposing (E2eeKeysValid(..), FrontendMsg_(..), LinkSlackResult(..), LinkSlackWorkspaceError(..), LoadedFrontend, LoggedIn2, UserOptionsModel)
+import Types exposing (E2eeKeysValid(..), FrontendMsg_(..), GuildOrderDrag, LinkSlackResult(..), LinkSlackWorkspaceError(..), LoadedFrontend, LoggedIn2, UserOptionsModel)
 import Ui exposing (Element)
 import Ui.Anim
 import Ui.Font
@@ -106,6 +116,7 @@ init domainWhitelist =
     , removedSlackTeams = SeqSet.empty
     , pressedSubmitSlackData = False
     , linkSlackResult = Nothing
+    , guildOrderDrag = Nothing
     }
 
 
@@ -562,6 +573,7 @@ view windowSize textInputFocus time local loggedIn loaded model =
                                 ]
                         )
                     ]
+                , guildOrderSection isMobile local model
                 , MyUi.container
                     16
                     16
@@ -1079,6 +1091,246 @@ view windowSize textInputFocus time local loggedIn loaded model =
                 ]
             )
         )
+
+
+guildOrderSection : Bool -> LocalState -> UserOptionsModel -> Element FrontendMsg_
+guildOrderSection isMobile local model =
+    let
+        guildOrder : List AnyGuildId
+        guildOrder =
+            case model.guildOrderDrag of
+                Just drag ->
+                    draggedGuildOrder drag (LocalState.guildOrder local)
+
+                Nothing ->
+                    LocalState.guildOrder local
+    in
+    MyUi.container
+        16
+        16
+        (SeqSet.member UserOption_GuildOrder local.localUser.session.expandedUserOptions)
+        (Dom.id "userOptions_guildOrder")
+        (PressedExpandContainer UserOption_GuildOrder)
+        MyUi.background1
+        isMobile
+        "Guild order"
+        [ Ui.Prose.paragraph
+            [ Ui.paddingXY 16 0 ]
+            [ Ui.text "Drag a guild by its handle to change where it appears in the guild list." ]
+        , if List.isEmpty guildOrder then
+            Ui.el [ Ui.paddingXY 16 0, Ui.Font.color MyUi.font3 ] (Ui.text "You aren't in any guilds yet.")
+
+          else
+            Ui.column
+                [ Ui.paddingXY 8 0
+                , Ui.inFront (guildOrderDragOverlay model.guildOrderDrag)
+                ]
+                (List.filterMap (guildOrderRow model.guildOrderDrag local) guildOrder)
+        ]
+
+
+guildOrderRow : Maybe GuildOrderDrag -> LocalState -> AnyGuildId -> Maybe (Element FrontendMsg_)
+guildOrderRow maybeDrag local anyGuildId =
+    let
+        isDragged : Bool
+        isDragged =
+            case maybeDrag of
+                Just drag ->
+                    drag.guildId == anyGuildId
+
+                Nothing ->
+                    False
+    in
+    case anyGuildId of
+        AnyGuild_Guild guildId ->
+            case SeqDict.get guildId local.guilds of
+                Just guild ->
+                    guildOrderRowView maybeDrag isDragged anyGuildId (GuildName.toString guild.name) guild.icon Ui.none
+                        |> Just
+
+                Nothing ->
+                    Nothing
+
+        AnyGuild_Discord guildId ->
+            case SeqDict.get guildId local.discordGuilds of
+                Just guild ->
+                    guildOrderRowView
+                        maybeDrag
+                        isDragged
+                        anyGuildId
+                        (GuildName.toString guild.name)
+                        guild.icon
+                        (Ui.el [ Ui.width Ui.shrink, Ui.Font.color MyUi.font3 ] (Ui.html Icons.discord))
+                        |> Just
+
+                Nothing ->
+                    Nothing
+
+        AnyGuild_Slack teamId ->
+            case SeqDict.get teamId local.slackWorkspaces of
+                Just workspace ->
+                    guildOrderRowView
+                        maybeDrag
+                        isDragged
+                        anyGuildId
+                        workspace.name
+                        workspace.icon
+                        (Ui.el [ Ui.width Ui.shrink, Ui.Font.color MyUi.font3 ] (Ui.html (Icons.slack 14)))
+                        |> Just
+
+                Nothing ->
+                    Nothing
+
+
+guildOrderRowView : Maybe GuildOrderDrag -> Bool -> AnyGuildId -> String -> Maybe FileHash -> Element FrontendMsg_ -> Element FrontendMsg_
+guildOrderRowView maybeDrag isDragged anyGuildId name icon platformIcon =
+    Ui.row
+        [ Ui.height (Ui.px guildOrderRowHeight)
+        , Ui.spacing 8
+        , Ui.contentCenterY
+        , Ui.rounded 4
+        , if isDragged then
+            Ui.background MyUi.hoverHighlight
+
+          else
+            Ui.noAttr
+        ]
+        [ Html.div
+            ([ Html.Attributes.id (Dom.idToString (guildOrderHandleId anyGuildId))
+             , Html.Attributes.style "width" "40px"
+             , Html.Attributes.style "height" (String.fromInt guildOrderRowHeight ++ "px")
+             , Html.Attributes.style "display" "flex"
+             , Html.Attributes.style "align-items" "center"
+             , Html.Attributes.style "justify-content" "center"
+             , Html.Attributes.style "cursor" "grab"
+             , -- Otherwise a finger on the handle scrolls the page instead of moving the guild
+               Html.Attributes.style "touch-action" "none"
+             , Html.Attributes.style "user-select" "none"
+             , Html.Attributes.style "-webkit-user-select" "none"
+             , Html.Events.on "pointerdown" (decodeGuildOrderPointerDown anyGuildId)
+             ]
+                ++ (case maybeDrag of
+                        Just _ ->
+                            -- A finger's pointer events keep going to the handle it went down on,
+                            -- since the browser captures touch pointers on pointerdown.
+                            guildOrderDragEvents
+
+                        Nothing ->
+                            []
+                   )
+            )
+            [ Icons.dragHandle ]
+            |> Ui.html
+            |> Ui.el [ Ui.width Ui.shrink, Ui.Font.color MyUi.font2 ]
+        , Ui.el
+            [ Ui.width (Ui.px GuildIcon.size), Ui.height (Ui.px GuildIcon.size), Ui.rounded 8, Ui.clip ]
+            (GuildIcon.guildIcon { icon = icon } (GuildIcon.Normal NoNotification) name)
+        , Ui.el [ Ui.clipWithEllipsis ] (Ui.text name)
+        , platformIcon
+        ]
+
+
+{-| Covers the whole screen while a guild is being dragged, so the mouse keeps being
+tracked after it leaves the handle.
+-}
+guildOrderDragOverlay : Maybe GuildOrderDrag -> Element FrontendMsg_
+guildOrderDragOverlay maybeDrag =
+    Html.div
+        (case maybeDrag of
+            Just _ ->
+                [ Html.Attributes.style "position" "fixed"
+                , Html.Attributes.style "inset" "0"
+                , Html.Attributes.style "cursor" "grabbing"
+                , Html.Attributes.style "touch-action" "none"
+                , Html.Attributes.style "user-select" "none"
+                , Html.Attributes.style "-webkit-user-select" "none"
+                ]
+                    ++ guildOrderDragEvents
+
+            Nothing ->
+                [ Html.Attributes.style "display" "none" ]
+        )
+        []
+        |> Ui.html
+
+
+guildOrderDragEvents : List (Html.Attribute FrontendMsg_)
+guildOrderDragEvents =
+    [ Html.Events.on
+        "pointermove"
+        (Json.Decode.map2
+            (\clientY buttons ->
+                if buttons == 0 then
+                    -- The button was let go of somewhere we didn't hear about, such as outside the window
+                    PointerUpGuildOrder
+
+                else
+                    PointerMovedGuildOrder clientY
+            )
+            (Json.Decode.field "clientY" Json.Decode.float)
+            (Json.Decode.oneOf [ Json.Decode.field "buttons" Json.Decode.int, Json.Decode.succeed 1 ])
+        )
+    , Html.Events.on "pointerup" (Json.Decode.succeed PointerUpGuildOrder)
+    , Html.Events.on "pointercancel" (Json.Decode.succeed PointerUpGuildOrder)
+    ]
+
+
+decodeGuildOrderPointerDown : AnyGuildId -> Json.Decode.Decoder FrontendMsg_
+decodeGuildOrderPointerDown anyGuildId =
+    Json.Decode.map3
+        (\button isPrimary clientY -> { button = button, isPrimary = isPrimary, clientY = clientY })
+        (Json.Decode.oneOf [ Json.Decode.field "button" Json.Decode.int, Json.Decode.succeed 0 ])
+        (Json.Decode.oneOf [ Json.Decode.field "isPrimary" Json.Decode.bool, Json.Decode.succeed True ])
+        (Json.Decode.field "clientY" Json.Decode.float)
+        |> Json.Decode.andThen
+            (\event ->
+                if event.button == 0 && event.isPrimary then
+                    PointerDownGuildOrderHandle anyGuildId event.clientY |> Json.Decode.succeed
+
+                else
+                    Json.Decode.fail "Not the primary button"
+            )
+
+
+guildOrderHandleId : AnyGuildId -> HtmlId
+guildOrderHandleId anyGuildId =
+    case anyGuildId of
+        AnyGuild_Guild guildId ->
+            Dom.id ("userOptions_guildOrderHandle_" ++ Id.toString guildId)
+
+        AnyGuild_Discord guildId ->
+            Dom.id ("userOptions_guildOrderHandle_discord_" ++ Discord.idToString guildId)
+
+        AnyGuild_Slack teamId ->
+            Dom.id ("userOptions_guildOrderHandle_slack_" ++ Slack.idToString teamId)
+
+
+guildOrderRowHeight : Int
+guildOrderRowHeight =
+    60
+
+
+{-| Where the guilds end up if the dragged one is let go of now. Each row is the same height,
+so how far the pointer has moved says how many places the guild has moved.
+-}
+draggedGuildOrder : GuildOrderDrag -> List AnyGuildId -> List AnyGuildId
+draggedGuildOrder drag guildOrder =
+    if List.member drag.guildId guildOrder then
+        let
+            withoutDragged : List AnyGuildId
+            withoutDragged =
+                List.filter (\guildId -> guildId /= drag.guildId) guildOrder
+
+            index : Int
+            index =
+                drag.startIndex
+                    + round ((drag.currentY - drag.startY) / toFloat guildOrderRowHeight)
+                    |> clamp 0 (List.length withoutDragged)
+        in
+        List.take index withoutDragged ++ drag.guildId :: List.drop index withoutDragged
+
+    else
+        guildOrder
 
 
 horizontalLine : Element msg

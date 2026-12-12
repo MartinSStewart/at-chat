@@ -93,6 +93,7 @@ type UserOptionSection
     | UserOption_Debug
     | UserOption_Privacy
     | UserOption_Slack
+    | UserOption_GuildOrder
 
 
 type alias FrontendUserSession =

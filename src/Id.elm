@@ -1,5 +1,6 @@
 module Id exposing
-    ( AnyGuildOrDmId(..)
+    ( AnyGuildId(..)
+    , AnyGuildOrDmId(..)
     , ChannelId(..)
     , ChannelMessageId(..)
     , CustomEmojiId(..)
@@ -123,6 +124,14 @@ type alias Viewing_SlackChannelId =
     , channelId : Slack.Id Slack.ChannelId
     , currentUserId : Slack.Id Slack.UserId
     }
+
+
+{-| A guild, Discord guild or Slack workspace, as listed in the guild column.
+-}
+type AnyGuildId
+    = AnyGuild_Guild (Id GuildId)
+    | AnyGuild_Discord (Discord.Id Discord.GuildId)
+    | AnyGuild_Slack (Slack.Id Slack.TeamId)
 
 
 type AnyGuildOrDmId
