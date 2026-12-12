@@ -27,6 +27,7 @@ module Message exposing
     , editUserTextMessage
     , encryptedUserTextMessageFrontend
     , handleDrawingChange
+    , isDeleted
     , loadEmbeds
     , maxReactionEmojis
     , maybeToReply
@@ -984,6 +985,28 @@ createdAt message =
 
         GameStarted gameStarted ->
             gameStarted.startedAt
+
+
+isDeleted : Message messageId userId channelId -> Bool
+isDeleted message =
+    case message of
+        UserTextMessage _ ->
+            False
+
+        EncryptedUserTextMessage _ ->
+            False
+
+        UserJoinedMessage _ _ _ _ ->
+            False
+
+        DeletedMessage _ ->
+            True
+
+        CallStarted _ ->
+            False
+
+        GameStarted _ ->
+            False
 
 
 {-| Encrypted messages are only ever in DMs, which have no channels to mention.

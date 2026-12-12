@@ -8,6 +8,7 @@ module E2EMisc exposing
     , codeBlockInputTest
     , colorPickerTest
     , deleteAccountTest
+    , deletedMessagesAreHiddenTest
     , dmThreadsTest
     , emojiSuggestionTest
     , escapeClosesUserOptionsTest
@@ -203,6 +204,55 @@ reactionPopupNamesEmojiTest config =
                         , Test.Html.Selector.text ":heart:"
                         ]
                     )
+                ]
+            )
+        ]
+
+
+{-| Deleted messages leave nothing behind in the conversation, unless a thread hangs off one,
+in which case the placeholder stays so the thread can still be opened.
+-}
+deletedMessagesAreHiddenTest :
+    T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> T.EndToEndTest ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+deletedMessagesAreHiddenTest config =
+    let
+        deleteMessage admin messageId =
+            T.group
+                [ admin.mouseEnter 100 (Dom.id ("guild_message_" ++ String.fromInt messageId)) ( 10, 10 ) []
+                , admin.custom
+                    100
+                    (Dom.id "miniView_showFullMenu")
+                    "click"
+                    (Json.Encode.object [ ( "clientX", Json.Encode.int 500 ), ( "clientY", Json.Encode.int 300 ) ])
+                , admin.click 100 (Dom.id "messageMenu_deleteMessage")
+                ]
+    in
+    E2EHelper.startTest
+        "Deleted messages are hidden unless they started a thread"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.desktopWindow
+            (\admin user ->
+                [ E2EHelper.writeMessage admin 1000 "Has a thread"
+                , E2EHelper.writeMessage admin 100 "Gets deleted"
+                , E2EHelper.writeMessage admin 100 "Stays"
+                , E2EHelper.createThread admin (Id.fromInt 1)
+                , E2EHelper.writeMessage admin 100 "In the thread"
+                , admin.click 100 (Dom.id "guild_openChannel_0")
+                , deleteMessage admin 1
+                , deleteMessage admin 2
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.id "guild_message_1" ])
+                , user.checkView 0 (Test.Html.Query.hasNot [ Test.Html.Selector.id "guild_message_2" ])
+                , user.checkView
+                    100
+                    (\html ->
+                        Test.Html.Query.find [ Test.Html.Selector.id (Dom.idToString Pages.Guild.conversationContainerId) ] html
+                            |> Test.Html.Query.findAll [ Test.Html.Selector.exactText LocalState.messageDeleted ]
+                            |> Test.Html.Query.count (Expect.equal 1)
+                    )
+                , user.checkView 0 (Test.Html.Query.has [ Test.Html.Selector.exactText "Stays" ])
                 ]
             )
         ]

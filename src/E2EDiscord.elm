@@ -1711,9 +1711,10 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                         , user.checkView
                             100
                             (Test.Html.Query.hasNot [ Test.Html.Selector.exactText "Test 2 renamed" ])
-                        , user.checkView
+                        , -- With its thread gone too, nothing is left to show for the post
+                          user.checkView
                             100
-                            (Test.Html.Query.has [ Test.Html.Selector.exactText LocalState.messageDeleted ])
+                            (Test.Html.Query.hasNot [ Test.Html.Selector.exactText LocalState.messageDeleted ])
                         , -- A thread in a normal channel outlives the message it hangs off of, so
                           -- deleting one is none of the forum's business
                           T.websocketSendString
