@@ -4,6 +4,8 @@ module DiscordSync exposing
     , addUploadResponsesToDiscordAttachments
     , attachmentsIncludingForwarded
     , attachmentsToFileData
+    , channelParentId
+    , channelPosition
     , closeEventCodeToInt
     , discordUserWebsocketMsg
     , gatewayReconnectTickInterval
@@ -22,6 +24,7 @@ module DiscordSync exposing
     , reloadChannelMaxMessages
     , sendMessage
     , threadName
+    , updateCategory
     , uploadAttachmentsForMessages
     , websocketClose
     , websocketCreateHandle
@@ -57,7 +60,7 @@ import Json.Decode
 import Json.Encode
 import List.Extra
 import List.Nonempty exposing (Nonempty(..))
-import LocalState exposing (ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild, DiscordMessageAlreadyExists(..), DiscordRole, DiscordThreadReload, WebsocketClosedEvent(..))
+import LocalState exposing (ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild, DiscordCategory, DiscordMessageAlreadyExists(..), DiscordRole, DiscordThreadReload, WebsocketClosedEvent(..))
 import Log
 import MembersAndOwner exposing (IsMember(..), MembersAndOwner)
 import Message exposing (ChangeAttachments(..), Message(..), RepliedTo(..))
@@ -886,11 +889,79 @@ addDiscordChannel discordChannel =
 
                 Included permissions ->
                     permissions
+        , position = channelPosition discordChannel 0
+        , parentId = channelParentId discordChannel Nothing
         }
             |> Just
 
     else
         Nothing
+
+
+{-| Discord leaves position out of some channel objects, so the one we have is kept then.
+-}
+channelPosition : Discord.Channel -> Int -> Int
+channelPosition channel existingPosition =
+    case channel.position of
+        Included position ->
+            position
+
+        Missing ->
+            existingPosition
+
+
+channelParentId : Discord.Channel -> Maybe (Discord.Id Discord.ChannelId) -> Maybe (Discord.Id Discord.ChannelId)
+channelParentId channel existingParentId =
+    case channel.parentId of
+        Included parentId ->
+            parentId
+
+        Missing ->
+            existingParentId
+
+
+{-| A category we don't have yet is left out when it comes as a placeholder (see
+`Discord.channelIsObfuscated`), since it has no real name. One we already have only takes the
+position from it, which is real.
+-}
+updateCategory :
+    Discord.Channel
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+updateCategory channel categories =
+    SeqDict.update
+        channel.id
+        (\maybeCategory ->
+            case maybeCategory of
+                Just category ->
+                    if Discord.channelIsObfuscated channel then
+                        Just { category | position = channelPosition channel category.position }
+
+                    else
+                        Just
+                            { name =
+                                case channel.name of
+                                    Included (Just name) ->
+                                        ChannelName.fromStringLossy name
+
+                                    _ ->
+                                        category.name
+                            , position = channelPosition channel category.position
+                            }
+
+                Nothing ->
+                    if Discord.channelIsObfuscated channel then
+                        Nothing
+
+                    else
+                        case channel.name of
+                            Included (Just name) ->
+                                Just { name = ChannelName.fromStringLossy name, position = channelPosition channel 0 }
+
+                            _ ->
+                                Nothing
+        )
+        categories
 
 
 messagesAndLinks :
@@ -2870,8 +2941,11 @@ handleChannelUpdated discordUserId channel model =
             ( model, Command.none )
 
         Included guildId ->
-            if Discord.channelIsObfuscated channel then
-                handleObfuscatedChannel discordUserId guildId channel.id model
+            if channel.type_ == Discord.GuildCategory then
+                handleCategoryCreatedOrUpdated guildId channel model
+
+            else if Discord.channelIsObfuscated channel then
+                handleObfuscatedChannel discordUserId guildId channel model
 
             else
                 handleChannelUpdatedHelper guildId channel model
@@ -2883,75 +2957,150 @@ handleChannelUpdatedHelper :
     -> BackendModel
     -> ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
 handleChannelUpdatedHelper guildId channel model =
-    let
-        model2 : BackendModel
-        model2 =
-            { model
-                | discordGuilds =
-                    SeqDict.updateIfExists
+    case LocalState.getDiscordGuildAndChannel guildId channel.id model of
+        Just ( guild, existingChannel ) ->
+            let
+                updatedChannel : DiscordBackendChannel
+                updatedChannel =
+                    { existingChannel
+                        | name =
+                            case channel.name of
+                                Included (Just name) ->
+                                    ChannelName.fromStringLossy name
+
+                                _ ->
+                                    existingChannel.name
+                        , description =
+                            LocalState.discordTopicToDescription
+                                channel.topic
+                                existingChannel.description
+                        , permissionOverwrites =
+                            case channel.permissionOverwrites of
+                                Missing ->
+                                    existingChannel.permissionOverwrites
+
+                                Included permissions ->
+                                    permissions
+                        , position = channelPosition channel existingChannel.position
+                        , parentId = channelParentId channel existingChannel.parentId
+                    }
+
+                model2 : BackendModel
+                model2 =
+                    { model
+                        | discordGuilds =
+                            SeqDict.insert
+                                guildId
+                                { guild | channels = SeqDict.insert channel.id updatedChannel guild.channels }
+                                model.discordGuilds
+                    }
+            in
+            ( model2
+              -- Broadcast against the updated model so recipients are resolved with the
+              -- new overwrites: users who just lost access are excluded.
+            , Command.batch
+                [ Broadcast.toDiscordGuildChannel
+                    guildId
+                    channel.id
+                    (Server_DiscordUpdateChannel
                         guildId
-                        (\guild ->
-                            { guild
-                                | channels =
-                                    SeqDict.updateIfExists
-                                        channel.id
-                                        (\existingChannel ->
-                                            { existingChannel
-                                                | name =
-                                                    case channel.name of
-                                                        Included (Just name) ->
-                                                            ChannelName.fromStringLossy name
+                        channel.id
+                        channel.name
+                        channel.topic
+                        updatedChannel.permissionOverwrites
+                        updatedChannel.position
+                        updatedChannel.parentId
+                        |> ServerChange
+                    )
+                    model2
+                , if existingChannel.parentId == updatedChannel.parentId then
+                    Command.none
 
-                                                        _ ->
-                                                            existingChannel.name
-                                                , description =
-                                                    LocalState.discordTopicToDescription
-                                                        channel.topic
-                                                        existingChannel.description
-                                                , permissionOverwrites =
-                                                    case channel.permissionOverwrites of
-                                                        Missing ->
-                                                            existingChannel.permissionOverwrites
+                  else
+                    sendChannelCategory guildId channel.id guild updatedChannel model2
+                ]
+            )
 
-                                                        Included permissions ->
-                                                            permissions
-                                            }
-                                        )
-                                        guild.channels
-                            }
-                        )
-                        model.discordGuilds
-            }
+        Nothing ->
+            ( model, Command.none )
 
-        newOverwrites : List Discord.Overwrite
-        newOverwrites =
-            case
-                SeqDict.get guildId model2.discordGuilds
-                    |> Maybe.andThen (\guild -> SeqDict.get channel.id guild.channels)
-            of
-                Just updatedChannel ->
-                    updatedChannel.permissionOverwrites
+
+{-| Someone who can see a channel that was just created in, or moved into, a category might not
+have that category yet, since they're only sent categories they can see a channel in.
+-}
+sendChannelCategory :
+    Discord.Id Discord.GuildId
+    -> Discord.Id Discord.ChannelId
+    -> DiscordBackendGuild
+    -> DiscordBackendChannel
+    -> BackendModel
+    -> Command BackendOnly ToFrontend BackendMsg
+sendChannelCategory guildId channelId guild channel model =
+    case channel.parentId of
+        Just parentId ->
+            case SeqDict.get parentId guild.categories of
+                Just category ->
+                    Broadcast.toDiscordGuildChannel
+                        guildId
+                        channelId
+                        (Server_DiscordUpdateCategory guildId parentId category |> ServerChange)
+                        model
 
                 Nothing ->
-                    []
-    in
-    ( model2
-      -- Broadcast against the updated model so recipients are resolved with the
-      -- new overwrites: users who just lost access are excluded.
-    , Broadcast.toDiscordGuildChannel
-        guildId
-        channel.id
-        (Server_DiscordUpdateChannel guildId channel.id channel.name channel.topic newOverwrites |> ServerChange)
-        model2
-    )
+                    Command.none
+
+        Nothing ->
+            Command.none
+
+
+handleCategoryCreatedOrUpdated :
+    Discord.Id Discord.GuildId
+    -> Discord.Channel
+    -> BackendModel
+    -> ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
+handleCategoryCreatedOrUpdated guildId channel model =
+    case SeqDict.get guildId model.discordGuilds of
+        Just guild ->
+            let
+                categories2 : SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+                categories2 =
+                    updateCategory channel guild.categories
+            in
+            case SeqDict.get channel.id categories2 of
+                Just category ->
+                    if SeqDict.get channel.id guild.categories == Just category then
+                        ( model, Command.none )
+
+                    else
+                        let
+                            model2 : BackendModel
+                            model2 =
+                                { model
+                                    | discordGuilds =
+                                        SeqDict.insert guildId { guild | categories = categories2 } model.discordGuilds
+                                }
+                        in
+                        ( model2
+                        , Broadcast.toDiscordGuildCategory
+                            guildId
+                            channel.id
+                            (Server_DiscordUpdateCategory guildId channel.id category |> ServerChange)
+                            model2
+                        )
+
+                Nothing ->
+                    ( model, Command.none )
+
+        Nothing ->
+            ( model, Command.none )
 
 
 {-| Discord sends an account a placeholder for a guild channel it can't view (see
 `Discord.channelIsObfuscated`). Other linked accounts may still see the channel, so the placeholder's
-name, topic and permission overwrites must not replace the real ones we have. All it tells us is
-that this account can't view the channel, so it gets a member overwrite denying View Channel. Once
-the account can view the channel again, Discord sends a CHANNEL\_UPDATE with the real overwrites,
-which replaces this one.
+name, topic and permission overwrites must not replace the real ones we have. What it does tell us
+is that this account can't view the channel, so it gets a member overwrite denying View Channel,
+and where the channel sits, since position and parent\_id are real. Once the account can view the
+channel again, Discord sends a CHANNEL\_UPDATE with the real overwrites, which replaces this one.
 
 A channel we don't have yet is left to `handleChannelCreated`, since a later CHANNEL\_UPDATE can
 only fill in a channel we already hold.
@@ -2960,28 +3109,33 @@ only fill in a channel we already hold.
 handleObfuscatedChannel :
     Discord.Id Discord.UserId
     -> Discord.Id Discord.GuildId
-    -> Discord.Id Discord.ChannelId
+    -> Discord.Channel
     -> BackendModel
     -> ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
-handleObfuscatedChannel discordUserId guildId channelId model =
-    case LocalState.getDiscordGuildAndChannel guildId channelId model of
+handleObfuscatedChannel discordUserId guildId discordChannel model =
+    case LocalState.getDiscordGuildAndChannel guildId discordChannel.id model of
         Just ( guild, channel ) ->
             let
                 noPermissions : Discord.Permissions
                 noPermissions =
                     Discord.noPermissions
 
-                newOverwrites : List Discord.Overwrite
-                newOverwrites =
-                    { id = Discord.RoleOrUserId_UserId discordUserId
-                    , allow = noPermissions
-                    , deny = { noPermissions | viewChannel = True }
+                updatedChannel : DiscordBackendChannel
+                updatedChannel =
+                    { channel
+                        | permissionOverwrites =
+                            { id = Discord.RoleOrUserId_UserId discordUserId
+                            , allow = noPermissions
+                            , deny = { noPermissions | viewChannel = True }
+                            }
+                                :: List.filter
+                                    (\overwrite -> overwrite.id /= Discord.RoleOrUserId_UserId discordUserId)
+                                    channel.permissionOverwrites
+                        , position = channelPosition discordChannel channel.position
+                        , parentId = channelParentId discordChannel channel.parentId
                     }
-                        :: List.filter
-                            (\overwrite -> overwrite.id /= Discord.RoleOrUserId_UserId discordUserId)
-                            channel.permissionOverwrites
             in
-            if newOverwrites == channel.permissionOverwrites then
+            if updatedChannel == channel then
                 ( model, Command.none )
 
             else
@@ -2992,22 +3146,32 @@ handleObfuscatedChannel discordUserId guildId channelId model =
                             | discordGuilds =
                                 SeqDict.insert
                                     guildId
-                                    { guild
-                                        | channels =
-                                            SeqDict.insert
-                                                channelId
-                                                { channel | permissionOverwrites = newOverwrites }
-                                                guild.channels
-                                    }
+                                    { guild | channels = SeqDict.insert discordChannel.id updatedChannel guild.channels }
                                     model.discordGuilds
                         }
                 in
                 ( model2
-                , Broadcast.toDiscordGuildChannel
-                    guildId
-                    channelId
-                    (Server_DiscordUpdateChannel guildId channelId Missing Missing newOverwrites |> ServerChange)
-                    model2
+                , Command.batch
+                    [ Broadcast.toDiscordGuildChannel
+                        guildId
+                        discordChannel.id
+                        (Server_DiscordUpdateChannel
+                            guildId
+                            discordChannel.id
+                            Missing
+                            Missing
+                            updatedChannel.permissionOverwrites
+                            updatedChannel.position
+                            updatedChannel.parentId
+                            |> ServerChange
+                        )
+                        model2
+                    , if channel.parentId == updatedChannel.parentId then
+                        Command.none
+
+                      else
+                        sendChannelCategory guildId discordChannel.id guild updatedChannel model2
+                    ]
                 )
 
         Nothing ->
@@ -3043,7 +3207,28 @@ handleChannelDeleted channel model =
                     )
 
                 Nothing ->
-                    ( model, Command.none )
+                    case SeqDict.get guildId model.discordGuilds of
+                        Just guild ->
+                            if SeqDict.member channel.id guild.categories then
+                                ( { model
+                                    | discordGuilds =
+                                        SeqDict.insert
+                                            guildId
+                                            { guild | categories = SeqDict.remove channel.id guild.categories }
+                                            model.discordGuilds
+                                  }
+                                , Broadcast.toDiscordGuildCategory
+                                    guildId
+                                    channel.id
+                                    (Server_DiscordCategoryDeleted guildId channel.id |> ServerChange)
+                                    model
+                                )
+
+                            else
+                                ( model, Command.none )
+
+                        Nothing ->
+                            ( model, Command.none )
 
 
 {-| One of our linked Discord accounts left a guild, was removed from it, or the guild
@@ -3177,36 +3362,46 @@ syncChannelsFromReady discordUserId readyGuilds model =
                                 channel =
                                     { readyChannel | guildId = Included readyGuild.properties.id }
                             in
-                            case ( addDiscordChannel channel, SeqDict.get channel.id guild.channels ) of
-                                ( Just _, Just existingChannel ) ->
-                                    let
-                                        ( updatedModel, cmd ) =
-                                            handleChannelUpdated discordUserId channel model3
-                                    in
-                                    case LocalState.getDiscordGuildAndChannel readyGuild.properties.id channel.id updatedModel of
-                                        Just ( _, updatedChannel ) ->
-                                            if
-                                                (updatedChannel.name == existingChannel.name)
-                                                    && (updatedChannel.description == existingChannel.description)
-                                                    && (updatedChannel.permissionOverwrites == existingChannel.permissionOverwrites)
-                                            then
+                            if channel.type_ == Discord.GuildCategory then
+                                let
+                                    ( model4, cmd ) =
+                                        handleCategoryCreatedOrUpdated readyGuild.properties.id channel model3
+                                in
+                                ( model4, cmd :: cmds2 )
+
+                            else
+                                case ( addDiscordChannel channel, SeqDict.get channel.id guild.channels ) of
+                                    ( Just _, Just existingChannel ) ->
+                                        let
+                                            ( updatedModel, cmd ) =
+                                                handleChannelUpdated discordUserId channel model3
+                                        in
+                                        case LocalState.getDiscordGuildAndChannel readyGuild.properties.id channel.id updatedModel of
+                                            Just ( _, updatedChannel ) ->
+                                                if
+                                                    (updatedChannel.name == existingChannel.name)
+                                                        && (updatedChannel.description == existingChannel.description)
+                                                        && (updatedChannel.permissionOverwrites == existingChannel.permissionOverwrites)
+                                                        && (updatedChannel.position == existingChannel.position)
+                                                        && (updatedChannel.parentId == existingChannel.parentId)
+                                                then
+                                                    ( model3, cmds2 )
+
+                                                else
+                                                    ( updatedModel, cmd :: cmds2 )
+
+                                            Nothing ->
                                                 ( model3, cmds2 )
 
-                                            else
-                                                ( updatedModel, cmd :: cmds2 )
+                                    ( Just _, Nothing ) ->
+                                        let
+                                            ( model4, cmd ) =
+                                                handleChannelCreated discordUserId channel model3
+                                        in
+                                        ( model4, cmd :: cmds2 )
 
-                                        Nothing ->
-                                            ( model3, cmds2 )
-
-                                ( Just _, Nothing ) ->
-                                    let
-                                        ( model4, cmd ) =
-                                            handleChannelCreated discordUserId channel model3
-                                    in
-                                    ( model4, cmd :: cmds2 )
-
-                                ( Nothing, _ ) ->
-                                    ( model3, cmds2 )
+                                    ( Nothing, _ ) ->
+                                        ( model3, cmds2 )
                         )
                         ( model2, cmds )
                         readyGuild.channels
@@ -4106,8 +4301,11 @@ handleChannelCreated discordUserId channel model =
                     ( model, Command.none )
 
         Included guildId ->
-            if Discord.channelIsObfuscated channel && LocalState.getDiscordGuildAndChannel guildId channel.id model /= Nothing then
-                handleObfuscatedChannel discordUserId guildId channel.id model
+            if channel.type_ == Discord.GuildCategory then
+                handleCategoryCreatedOrUpdated guildId channel model
+
+            else if Discord.channelIsObfuscated channel && LocalState.getDiscordGuildAndChannel guildId channel.id model /= Nothing then
+                handleObfuscatedChannel discordUserId guildId channel model
 
             else
                 handleChannelCreatedHelper guildId channel model
@@ -4165,6 +4363,8 @@ handleChannelCreatedHelper guildId channel model =
                                                                     existingChannel.description
                                                             , isForum = isForum
                                                             , permissionOverwrites = overwrites
+                                                            , position = channelPosition channel existingChannel.position
+                                                            , parentId = channelParentId channel existingChannel.parentId
                                                         }
 
                                                 Nothing ->
@@ -4176,15 +4376,33 @@ handleChannelCreatedHelper guildId channel model =
                         model.discordGuilds
             }
     in
-    ( model2
-      -- Broadcast against the updated model so the newly created channel is found
-      -- and delivered to exactly the members who are allowed to view it.
-    , Broadcast.toDiscordGuildChannel
-        guildId
-        channel.id
-        (Server_DiscordChannelCreated guildId channel.id isForum name channel.topic overwrites |> ServerChange)
-        model2
-    )
+    case LocalState.getDiscordGuildAndChannel guildId channel.id model2 of
+        Just ( guild, createdChannel ) ->
+            ( model2
+              -- Broadcast against the updated model so the newly created channel is found
+              -- and delivered to exactly the members who are allowed to view it.
+            , Command.batch
+                [ Broadcast.toDiscordGuildChannel
+                    guildId
+                    channel.id
+                    (Server_DiscordChannelCreated
+                        guildId
+                        channel.id
+                        isForum
+                        name
+                        channel.topic
+                        overwrites
+                        createdChannel.position
+                        createdChannel.parentId
+                        |> ServerChange
+                    )
+                    model2
+                , sendChannelCategory guildId channel.id guild createdChannel model2
+                ]
+            )
+
+        Nothing ->
+            ( model2, Command.none )
 
 
 handleReadySupplementalData :
@@ -4641,6 +4859,7 @@ addDiscordGuild existingStickers existingCustomEmojis members guild discordGuild
                     { name = GuildName.fromStringLossy guild.properties.name
                     , icon = Nothing
                     , channels = SeqDict.empty -- Gets filled after LinkDiscordUserStep2 is triggered
+                    , categories = SeqDict.empty
                     , membersAndOwner =
                         MembersAndOwner.init
                             (List.map

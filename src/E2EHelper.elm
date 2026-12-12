@@ -3288,7 +3288,7 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_UnlinkDiscordUser _ ->
                             True
 
-                        Types.Server_DiscordChannelCreated _ _ _ _ _ _ ->
+                        Types.Server_DiscordChannelCreated _ _ _ _ _ _ _ _ ->
                             True
 
                         Types.Server_DiscordDmChannelCreated _ _ ->
@@ -3336,10 +3336,16 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_DiscordGuildLeftOrDeleted _ _ ->
                             True
 
-                        Types.Server_DiscordUpdateChannel _ _ _ _ _ ->
+                        Types.Server_DiscordUpdateChannel _ _ _ _ _ _ _ ->
                             True
 
                         Types.Server_DiscordChannelDeleted _ _ ->
+                            True
+
+                        Types.Server_DiscordUpdateCategory _ _ _ ->
+                            True
+
+                        Types.Server_DiscordCategoryDeleted _ _ ->
                             True
 
                         Types.Server_DiscordUpdateGuild _ _ _ _ ->

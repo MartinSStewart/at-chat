@@ -3457,6 +3457,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                         [ T.websocketSendString 100 connection E2EHelper.privateDiscordChannelCreateEvent ]
                     )
                 , admin.click 100 (Dom.id "guild_openDiscordGuild_705745250815311942")
+                , admin.click 100 (Dom.id "guild_openChannel_1072828564317159465")
                 , admin.click 100 (Dom.id "guild_showMembers")
                 , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "Members (3)" ])
                 , admin.click 100 (Dom.id "guild_openChannel_1500000000000000777")
@@ -3936,6 +3937,99 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                                 [ T.checkState 0 (\_ -> Err error) ]
                     )
                 , T.checkState 1000 (checkRoleOnlyChannel { adminCanView = False, otherModCanView = True })
+                , T.checkState 100 checkNoDiscordParseErrors
+                ]
+            )
+        ]
+    , E2EHelper.startTest
+        "Discord channels are listed in Discord's order under their categories"
+        E2EHelper.startTime
+        normalConfig
+        [ E2EHelper.linkDiscordAndLogin
+            E2EHelper.sessionId0
+            (PersonName.toString Backend.adminUser.name)
+            E2EHelper.adminEmail
+            False
+            discordOp0Ready
+            discordOp0ReadySupplemental
+            (\admin ->
+                [ T.checkState
+                    100
+                    (checkBotTestGuildChannelOrder
+                        admin
+                        { uncategorized = []
+                        , categories = [ ( "Textkanaler", [ "channel-a", "channel-b", "forum-a" ] ) ]
+                        }
+                    )
+                , admin.click 100 (Dom.id "guild_openDiscordGuild_705745250815311942")
+                , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "TEXTKANALER" ])
+                , E2EHelper.andThenWebsocket 120
+                    (\connection _ ->
+                        [ T.websocketSendString 100 connection E2EHelper.regularDiscordChannelCreateEvent
+                        , T.websocketSendString 100 connection (botTestCategoryEvent "CHANNEL_CREATE" 92 "Second category")
+                        , T.websocketSendString 100 connection (channelBUpdateEvent 93 "1500000000000000790")
+                        ]
+                    )
+                , T.checkState
+                    100
+                    (checkBotTestGuildChannelOrder
+                        admin
+                        { uncategorized = [ "regular-channel" ]
+                        , categories =
+                            [ ( "Textkanaler", [ "channel-a", "forum-a" ] )
+                            , ( "Second category", [ "channel-b" ] )
+                            ]
+                        }
+                    )
+                , admin.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.exactText "SECOND CATEGORY" ])
+                , admin.snapshotView 100 { name = "Channels under their categories" }
+                , E2EHelper.andThenWebsocket 120
+                    (\connection _ ->
+                        [ T.websocketSendString 100 connection (botTestCategoryEvent "CHANNEL_UPDATE" 94 "Renamed category") ]
+                    )
+                , T.checkState
+                    100
+                    (checkBotTestGuildChannelOrder
+                        admin
+                        { uncategorized = [ "regular-channel" ]
+                        , categories =
+                            [ ( "Textkanaler", [ "channel-a", "forum-a" ] )
+                            , ( "Renamed category", [ "channel-b" ] )
+                            ]
+                        }
+                    )
+                , -- Discord moves a deleted category's channels out of it before deleting it
+                  E2EHelper.andThenWebsocket 120
+                    (\connection _ ->
+                        [ T.websocketSendString 100 connection (channelBUpdateEvent 95 "705745250815311945")
+                        , T.websocketSendString 100 connection (botTestCategoryEvent "CHANNEL_DELETE" 96 "Renamed category")
+                        ]
+                    )
+                , T.checkState
+                    100
+                    (checkBotTestGuildChannelOrder
+                        admin
+                        { uncategorized = [ "regular-channel" ]
+                        , categories = [ ( "Textkanaler", [ "channel-b", "channel-a", "forum-a" ] ) ]
+                        }
+                    )
+                , T.checkBackend
+                    100
+                    (\backend ->
+                        case SeqDict.get E2EHelper.botTestGuild (E2EHelper.unwrapBackend backend).discordGuilds of
+                            Just guild ->
+                                if SeqDict.member secondCategoryId guild.categories then
+                                    Err "The deleted category is still there"
+
+                                else if SeqDict.member textkanalerCategoryId guild.categories then
+                                    Ok ()
+
+                                else
+                                    Err "Textkanaler should still be there"
+
+                            Nothing ->
+                                Err "The backend doesn't have the Bot Test guild"
+                    )
                 , T.checkState 100 checkNoDiscordParseErrors
                 ]
             )
@@ -5736,6 +5830,78 @@ works out what they may view the same way.
 otherUserGetsModRoleEvent : String
 otherUserGetsModRoleEvent =
     """{"t":"GUILD_MEMBER_UPDATE","s":92,"op":0,"d":{"guild_id":"213136010802888706","roles":["213849605593497601"],"user":{"id":"555555555555555555","username":"other_mod","discriminator":"0","avatar":null},"nick":null,"joined_at":"2020-01-01T00:00:00.000000+00:00"}}"""
+
+
+secondCategoryId : Discord.Id Discord.ChannelId
+secondCategoryId =
+    Unsafe.uint64 "1500000000000000790" |> Discord.idFromUInt64
+
+
+textkanalerCategoryId : Discord.Id Discord.ChannelId
+textkanalerCategoryId =
+    Unsafe.uint64 "705745250815311945" |> Discord.idFromUInt64
+
+
+botTestCategoryEvent : String -> Int -> String -> String
+botTestCategoryEvent eventName sequence name =
+    "{\"t\":\""
+        ++ eventName
+        ++ "\",\"s\":"
+        ++ String.fromInt sequence
+        ++ ",\"op\":0,\"d\":{\"id\":\"1500000000000000790\",\"type\":4,\"guild_id\":\"705745250815311942\",\"name\":\""
+        ++ name
+        ++ "\",\"position\":1,\"parent_id\":null,\"flags\":0,\"permission_overwrites\":[]}}"
+
+
+{-| channel-b moved to the top of the given category.
+-}
+channelBUpdateEvent : Int -> String -> String
+channelBUpdateEvent sequence parentId =
+    "{\"t\":\"CHANNEL_UPDATE\",\"s\":"
+        ++ String.fromInt sequence
+        ++ ",\"op\":0,\"d\":{\"id\":\"1072828591382999151\",\"type\":0,\"guild_id\":\"705745250815311942\",\"name\":\"channel-b\",\"position\":0,\"topic\":null,\"parent_id\":\""
+        ++ parentId
+        ++ "\",\"nsfw\":false,\"last_message_id\":\"1482032121324372184\",\"flags\":0,\"permission_overwrites\":[]}}"
+
+
+checkBotTestGuildChannelOrder :
+    T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> { uncategorized : List String, categories : List ( String, List String ) }
+    -> T.Data FrontendModel E2EHelper.BackendModel2
+    -> Result String ()
+checkBotTestGuildChannelOrder admin expected data =
+    withAdminLocalState admin
+        data
+        (\local ->
+            case SeqDict.get E2EHelper.botTestGuild local.discordGuilds of
+                Just guild ->
+                    let
+                        groups : LocalState.DiscordChannelGroups LocalState.DiscordFrontendChannel
+                        groups =
+                            LocalState.discordChannelsInDiscordOrder guild
+
+                        channelNames : List ( Discord.Id Discord.ChannelId, LocalState.DiscordFrontendChannel ) -> List String
+                        channelNames channels =
+                            List.map (\( _, channel ) -> ChannelName.toString channel.name) channels
+
+                        actual : { uncategorized : List String, categories : List ( String, List String ) }
+                        actual =
+                            { uncategorized = channelNames groups.uncategorized
+                            , categories =
+                                List.map
+                                    (\group -> ( ChannelName.toString group.category.name, channelNames group.channels ))
+                                    groups.categories
+                            }
+                    in
+                    if actual == expected then
+                        Ok ()
+
+                    else
+                        Err ("Expected the channel list to be " ++ Debug.toString expected ++ " but it's " ++ Debug.toString actual)
+
+                Nothing ->
+                    Err "The admin doesn't have the Bot Test guild"
+        )
 
 
 checkRoleOnlyChannel : { adminCanView : Bool, otherModCanView : Bool } -> { a | backend : E2EHelper.BackendModel2 } -> Result String ()

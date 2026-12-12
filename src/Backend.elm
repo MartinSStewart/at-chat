@@ -52,7 +52,7 @@ import LinkedAndOtherDiscordUsers
 import List.Extra
 import List.Nonempty exposing (Nonempty(..))
 import Local exposing (ChangeId)
-import LocalState exposing (BackendChannel, BackendGuild, CallStatus(..), ChannelStatus(..), ConnectionData, DiscordBackendChannel, DiscordBackendGuild, DiscordChannelReload, JoinGuildError(..), LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), PrivateVapidKey(..), WebsocketClosedEvent(..))
+import LocalState exposing (BackendChannel, BackendGuild, CallStatus(..), ChannelStatus(..), ConnectionData, DiscordBackendChannel, DiscordBackendGuild, DiscordCategory, DiscordChannelReload, JoinGuildError(..), LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), PrivateVapidKey(..), WebsocketClosedEvent(..))
 import Log exposing (Log)
 import LoginForm
 import MembersAndOwner
@@ -2752,7 +2752,8 @@ updateHelper msg model =
                                 (\discordGuild ->
                                     { discordGuild
                                         | roles = Pages.Admin.rolesToDict guild.roles
-                                        , channels = reloadChannelPermissionOverwrites channels discordGuild.channels
+                                        , channels = reloadChannelOverwritesAndPositions channels discordGuild.channels
+                                        , categories = reloadCategories channels discordGuild.categories
                                     }
                                 )
                                 model.discordGuilds
@@ -2888,23 +2889,70 @@ gotCustomEmojis results model =
         results
 
 
-{-| Refresh the permission overwrites of the channels we already track for a guild, using freshly
-fetched channels. Channels we don't track are ignored and every other field of the channels we do
-track is left untouched, so this only updates permission overwrites without affecting anything else.
+{-| Refresh the permission overwrites and positions of the channels we already track for a guild,
+using freshly fetched channels. Channels we don't track are ignored and every other field of the
+channels we do track is left untouched.
 -}
-reloadChannelPermissionOverwrites :
+reloadChannelOverwritesAndPositions :
     List Discord.Channel2
     -> SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
     -> SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
-reloadChannelPermissionOverwrites discordChannels channels =
+reloadChannelOverwritesAndPositions discordChannels channels =
     List.foldl
         (\discordChannel acc ->
             SeqDict.updateIfExists
                 discordChannel.id
-                (\channel -> { channel | permissionOverwrites = discordChannel.permissionOverwrites })
+                (\channel ->
+                    { channel
+                        | permissionOverwrites = discordChannel.permissionOverwrites
+                        , position =
+                            case discordChannel.position of
+                                Included position ->
+                                    position
+
+                                Missing ->
+                                    channel.position
+                        , parentId =
+                            case discordChannel.parentId of
+                                Included parentId ->
+                                    parentId
+
+                                Missing ->
+                                    channel.parentId
+                    }
+                )
                 acc
         )
         channels
+        discordChannels
+
+
+reloadCategories :
+    List Discord.Channel2
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+reloadCategories discordChannels categories =
+    List.foldl
+        (\discordChannel acc ->
+            case ( discordChannel.type_, discordChannel.name ) of
+                ( Discord.GuildCategory, Included name ) ->
+                    SeqDict.insert
+                        discordChannel.id
+                        { name = ChannelName.fromStringLossy name
+                        , position =
+                            case discordChannel.position of
+                                Included position ->
+                                    position
+
+                                Missing ->
+                                    0
+                        }
+                        acc
+
+                _ ->
+                    acc
+        )
+        categories
         discordChannels
 
 
@@ -2923,8 +2971,12 @@ addDiscordGuildData discordUserId data guild =
                     channel.id
                     (\maybe ->
                         case maybe of
-                            Just _ ->
-                                maybe
+                            Just existingChannel ->
+                                Just
+                                    { existingChannel
+                                        | position = DiscordSync.channelPosition channel existingChannel.position
+                                        , parentId = DiscordSync.channelParentId channel existingChannel.parentId
+                                    }
 
                             Nothing ->
                                 DiscordSync.addDiscordChannel channel
@@ -2932,6 +2984,17 @@ addDiscordGuildData discordUserId data guild =
                     channels
             )
             guild.channels
+            data.channels
+    , categories =
+        List.foldl
+            (\channel categories ->
+                if channel.type_ == Discord.GuildCategory then
+                    DiscordSync.updateCategory channel categories
+
+                else
+                    categories
+            )
+            guild.categories
             data.channels
     , membersAndOwner =
         MembersAndOwner.addMember discordUserId { joinedAt = Nothing, roles = SeqSet.empty } guild.membersAndOwner

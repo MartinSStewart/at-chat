@@ -506,6 +506,7 @@ previewDiscordGuilds time =
         { name = previewDiscordGuildName
         , icon = Just (FileStatus.fileHash "oZrA2YpsYOdRoJdkgHqQTNEpgNvznKNeSmwOeA")
         , channels = SeqDict.empty
+        , categories = SeqDict.empty
         , membersAndOwner =
             MembersAndOwner.init
                 (SeqDict.singleton

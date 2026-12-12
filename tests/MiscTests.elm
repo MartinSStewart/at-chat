@@ -413,6 +413,56 @@ newMessageCountTests =
         ]
 
 
+discordChannelOrderTest : Test
+discordChannelOrderTest =
+    Test.test "Discord channels are ordered like Discord's channel list" <|
+        \_ ->
+            let
+                discordId : Int -> Discord.Id idType
+                discordId int =
+                    Discord.idFromUInt64 (UInt64.fromInt int)
+
+                channel : Int -> Int -> Maybe Int -> ( Discord.Id Discord.ChannelId, { position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) } )
+                channel id position parentId =
+                    ( discordId id, { position = position, parentId = Maybe.map discordId parentId } )
+
+                category : Int -> String -> Int -> ( Discord.Id Discord.ChannelId, LocalState.DiscordCategory )
+                category id name position =
+                    ( discordId id, { name = ChannelName.fromStringLossy name, position = position } )
+
+                groups : LocalState.DiscordChannelGroups { position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) }
+                groups =
+                    LocalState.discordChannelsInDiscordOrder
+                        { channels =
+                            SeqDict.fromList
+                                [ channel 10 1 Nothing
+                                , channel 11 0 Nothing
+                                , channel 12 0 (Just 100)
+                                , channel 13 0 (Just 101)
+                                , channel 14 1 (Just 101)
+                                , channel 15 0 (Just 101)
+                                , channel 16 0 (Just 999)
+                                ]
+                        , categories =
+                            SeqDict.fromList
+                                [ category 100 "Second" 1
+                                , category 101 "First" 0
+                                , category 102 "Empty" 2
+                                ]
+                        }
+            in
+            { uncategorized = List.map Tuple.first groups.uncategorized
+            , categories = List.map (\group -> ( group.categoryId, List.map Tuple.first group.channels )) groups.categories
+            }
+                |> Expect.equal
+                    { uncategorized = [ discordId 11, discordId 16, discordId 10 ]
+                    , categories =
+                        [ ( discordId 101, [ discordId 13, discordId 15, discordId 14 ] )
+                        , ( discordId 100, [ discordId 12 ] )
+                        ]
+                    }
+
+
 discordMentionInDeletedThreadTest : Test
 discordMentionInDeletedThreadTest =
     Test.test "A Discord mention in a forum post that has since been deleted doesn't notify" <|
@@ -456,7 +506,10 @@ discordMentionInDeletedThreadTest =
                             , threads = threads
                             , dateDividerDrawings = SeqDict.empty
                             , permissionOverwrites = []
+                            , position = 0
+                            , parentId = Nothing
                             }
+                    , categories = SeqDict.empty
                     , membersAndOwner = MembersAndOwner.init SeqDict.empty currentUserId
                     , stickers = SeqSet.empty
                     , customEmojis = SeqSet.empty
@@ -601,6 +654,7 @@ tests =
         , threadMentionOnBackendTest
         , discordBadRequestTests
         , discordVoiceStateUpdateBatchTest
+        , discordChannelOrderTest
         , Test.fuzz messageViewFuzzer "Round trip message view encoding" <|
             \input ->
                 Pages.Guild.encodeMessageView input.isMobile input.isHovered input.containerWidth input.isEditing input.highlight input.time

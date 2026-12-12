@@ -1778,6 +1778,7 @@ discordGuildToFrontend requestMessagesFor linkedDiscordUsers guildId guild =
     { name = guild.name
     , icon = guild.icon
     , channels = channels
+    , categories = LocalState.discordCategoriesInUse channels guild.categories
     , membersAndOwner = guild.membersAndOwner
     , stickers = guild.stickers
     , customEmojis = guild.customEmojis

@@ -86,7 +86,7 @@ import Json.Decode
 import LinkedAndOtherDiscordUsers
 import List.Extra
 import List.Nonempty exposing (Nonempty)
-import LocalState exposing (DiscordFrontendChannel, DiscordFrontendGuild, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
+import LocalState exposing (DiscordCategory, DiscordChannelGroups, DiscordFrontendChannel, DiscordFrontendGuild, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
 import Maybe.Extra
 import MembersAndOwner exposing (IsMember(..), MembersAndOwner)
 import Message exposing (CallRecording, GameType(..), Message(..), MessageContent, RepliedTo(..), UserTextMessageDrawings)
@@ -11127,6 +11127,63 @@ discordChannelColumn isMobile time localUser routeData guild canScroll2 =
         directMentions : Maybe (NonemptyDict ( Discord.Id Discord.ChannelId, ThreadRoute ) OneOrGreater)
         directMentions =
             SeqDict.get routeData.guildId localUser.user.discordDirectMentions
+
+        groups : DiscordChannelGroups DiscordFrontendChannel
+        groups =
+            LocalState.discordChannelsInDiscordOrder guild
+
+        channelRowAndThreads : ( Discord.Id Discord.ChannelId, DiscordFrontendChannel ) -> Element FrontendMsg_
+        channelRowAndThreads ( channelId, channel ) =
+            let
+                channelMuted : IsMuted
+                channelMuted =
+                    MuteSettings.isDiscordChannelMuted
+                        localUser.user.muteSettings
+                        routeData.guildId
+                        channelId
+                        NoThread
+
+                hasNotifications : ChannelNotificationType
+                hasNotifications =
+                    GuildColumn.channelOrThreadHasNotifications
+                        channelMuted
+                        directMentions
+                        (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
+                        channelId
+                        NoThread
+                        (SeqDict.get (DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })) localUser.user.lastViewedMessage)
+                        channel
+            in
+            Ui.column
+                []
+                [ discordChannelColumnRow
+                    isMobile
+                    channelMuted
+                    hasNotifications
+                    routeData
+                    channelId
+                    channel
+                , discordChannelColumnThreads
+                    isMobile
+                    time
+                    routeData
+                    directMentions
+                    localUser
+                    channels
+                    channelId
+                    channel
+                    (case routeData.channelRoute of
+                        DiscordChannel_ChannelRoute channelIdB (ViewThreadWithFriends threadMessageIndex _ _) _ ->
+                            if channelIdB == channelId then
+                                SeqDict.insert threadMessageIndex Thread.discordFrontendInit channel.threads
+
+                            else
+                                channel.threads
+
+                        _ ->
+                            channel.threads
+                    )
+                ]
     in
     channelColumnContainer
         localUser.safeAreaInsetTop
@@ -11156,84 +11213,10 @@ discordChannelColumn isMobile time localUser routeData guild canScroll2 =
             , Ui.attrIf isMobile (Ui.height Ui.fill)
             , MyUi.bounceScroll isMobile
             ]
-            (SeqDict.toList guild.channels
-                |> List.map
-                    (\( channelId, channel ) ->
-                        let
-                            channelMuted : IsMuted
-                            channelMuted =
-                                MuteSettings.isDiscordChannelMuted
-                                    localUser.user.muteSettings
-                                    routeData.guildId
-                                    channelId
-                                    NoThread
-
-                            hasNotifications : ChannelNotificationType
-                            hasNotifications =
-                                GuildColumn.channelOrThreadHasNotifications
-                                    channelMuted
-                                    directMentions
-                                    (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
-                                    channelId
-                                    NoThread
-                                    (SeqDict.get (DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })) localUser.user.lastViewedMessage)
-                                    channel
-
-                            threadNotifications : List ChannelNotificationType
-                            threadNotifications =
-                                SeqDict.toList channel.threads
-                                    |> List.map
-                                        (\( threadId, thread ) ->
-                                            GuildColumn.channelOrThreadHasNotifications
-                                                (MuteSettings.isDiscordChannelMuted localUser.user.muteSettings routeData.guildId channelId (ViewThread threadId))
-                                                directMentions
-                                                (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
-                                                channelId
-                                                (ViewThread threadId)
-                                                (SeqDict.get
-                                                    ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })
-                                                    , threadId
-                                                    )
-                                                    localUser.user.lastViewedThreadMessage
-                                                )
-                                                thread
-                                        )
-                        in
-                        ( channelSortName (hasNotifications :: threadNotifications) channel
-                        , Ui.column
-                            []
-                            [ discordChannelColumnRow
-                                isMobile
-                                channelMuted
-                                hasNotifications
-                                routeData
-                                channelId
-                                channel
-                            , discordChannelColumnThreads
-                                isMobile
-                                time
-                                routeData
-                                directMentions
-                                localUser
-                                channels
-                                channelId
-                                channel
-                                (case routeData.channelRoute of
-                                    DiscordChannel_ChannelRoute channelIdB (ViewThreadWithFriends threadMessageIndex _ _) _ ->
-                                        if channelIdB == channelId then
-                                            SeqDict.insert threadMessageIndex Thread.discordFrontendInit channel.threads
-
-                                        else
-                                            channel.threads
-
-                                    _ ->
-                                        channel.threads
-                                )
-                            ]
-                        )
-                    )
-                |> List.sortBy Tuple.first
-                |> List.map Tuple.second
+            (List.map channelRowAndThreads groups.uncategorized
+                ++ List.concatMap
+                    (\group -> discordCategoryHeading group.category :: List.map channelRowAndThreads group.channels)
+                    groups.categories
             )
         )
 
@@ -11702,6 +11685,20 @@ channelIsMuted isMuted =
 
         IsNotMuted ->
             Ui.none
+
+
+discordCategoryHeading : DiscordCategory -> Element msg
+discordCategoryHeading category =
+    Ui.el
+        [ Ui.paddingWith { left = 8, right = 8, top = 16, bottom = 4 }
+        , Ui.Font.size 12
+        , Ui.Font.weight 600
+        , Ui.Font.color MyUi.font3
+        , Ui.clipWithEllipsis
+        , MyUi.hoverText (ChannelName.toString category.name)
+        , MyUi.noShrinking
+        ]
+        (Ui.text (String.toUpper (ChannelName.toString category.name)))
 
 
 discordChannelColumnRow :

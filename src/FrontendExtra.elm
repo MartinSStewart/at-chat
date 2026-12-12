@@ -6912,7 +6912,7 @@ changeUpdate localMsg local =
                             { localUser | discordUsers = LinkedAndOtherDiscordUsers.unlinkUser userId localUser.discordUsers }
                     }
 
-                Server_DiscordChannelCreated guildId channelId isForum channelName topic permissionOverwrites ->
+                Server_DiscordChannelCreated guildId channelId isForum channelName topic permissionOverwrites position parentId ->
                     { local
                         | discordGuilds =
                             SeqDict.updateIfExists
@@ -6933,6 +6933,8 @@ changeUpdate localMsg local =
                                                                         ChannelDescription.empty
                                                                 , isForum = isForum
                                                                 , permissionOverwrites = permissionOverwrites
+                                                                , position = position
+                                                                , parentId = parentId
                                                             }
                                                                 |> Just
 
@@ -6948,6 +6950,8 @@ changeUpdate localMsg local =
                                                             , threads = SeqDict.empty
                                                             , dateDividerDrawings = SeqDict.empty
                                                             , permissionOverwrites = permissionOverwrites
+                                                            , position = position
+                                                            , parentId = parentId
                                                             }
                                                                 |> Just
                                                 )
@@ -7294,7 +7298,7 @@ changeUpdate localMsg local =
                                 local.discordGuilds
                     }
 
-                Server_DiscordUpdateChannel guildId channelId name topic permissionOverwrites ->
+                Server_DiscordUpdateChannel guildId channelId name topic permissionOverwrites position parentId ->
                     { local
                         | discordGuilds =
                             SeqDict.updateIfExists
@@ -7312,6 +7316,8 @@ changeUpdate localMsg local =
                                             , description =
                                                 LocalState.discordTopicToDescription topic channel.description
                                             , permissionOverwrites = permissionOverwrites
+                                            , position = position
+                                            , parentId = parentId
                                         }
                                     )
                                     channelId
@@ -7325,6 +7331,24 @@ changeUpdate localMsg local =
                             SeqDict.updateIfExists
                                 guildId
                                 (\guild -> { guild | channels = SeqDict.remove channelId guild.channels })
+                                local.discordGuilds
+                    }
+
+                Server_DiscordUpdateCategory guildId categoryId category ->
+                    { local
+                        | discordGuilds =
+                            SeqDict.updateIfExists
+                                guildId
+                                (\guild -> { guild | categories = SeqDict.insert categoryId category guild.categories })
+                                local.discordGuilds
+                    }
+
+                Server_DiscordCategoryDeleted guildId categoryId ->
+                    { local
+                        | discordGuilds =
+                            SeqDict.updateIfExists
+                                guildId
+                                (\guild -> { guild | categories = SeqDict.remove categoryId guild.categories })
                                 local.discordGuilds
                     }
 

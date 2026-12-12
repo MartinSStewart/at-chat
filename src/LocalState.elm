@@ -22,6 +22,8 @@ module LocalState exposing
     , DeletedBackendGuild
     , DiscordBackendChannel
     , DiscordBackendGuild
+    , DiscordCategory
+    , DiscordChannelGroups
     , DiscordChannelReload
     , DiscordFrontendChannel
     , DiscordFrontendGuild
@@ -93,10 +95,12 @@ module LocalState exposing
     , deleteMessageFrontendHelper
     , deleteMessageFrontendNoThread
     , discordAnnouncementChannel
+    , discordCategoriesInUse
     , discordChannelMentions
     , discordChannelReloadAttachmentCount
     , discordChannelReloadMessages
     , discordChannelToFrontend
+    , discordChannelsInDiscordOrder
     , discordDmChannelWithUser
     , discordDmForgetEditTyping
     , discordDmMemberIsEditTypingBackend
@@ -308,6 +312,7 @@ type alias DiscordBackendGuild =
     { name : GuildName
     , icon : Maybe FileHash
     , channels : SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
+    , categories : SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
     , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
     , stickers : SeqSet (Id StickerId)
     , customEmojis : SeqSet (Id CustomEmojiId)
@@ -332,11 +337,18 @@ type alias DiscordFrontendGuild =
     { name : GuildName
     , icon : Maybe FileHash
     , channels : SeqDict (Discord.Id Discord.ChannelId) DiscordFrontendChannel
+    , categories : SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
     , membersAndOwner : MembersAndOwner (Discord.Id Discord.UserId) { joinedAt : Maybe Time.Posix, roles : SeqSet (Discord.Id Discord.RoleId) }
     , stickers : SeqSet (Id StickerId)
     , customEmojis : SeqSet (Id CustomEmojiId)
     , roles : SeqDict (Discord.Id Discord.RoleId) DiscordRole
     , lastTypedAt : SeqDict (Discord.Id Discord.UserId) (LastTypedAt (Discord.Id Discord.ChannelId))
+    }
+
+
+type alias DiscordCategory =
+    { name : ChannelName
+    , position : Int
     }
 
 
@@ -453,6 +465,8 @@ type alias DiscordBackendChannel =
     , threads : SeqDict (Id ChannelMessageId) DiscordBackendThread
     , dateDividerDrawings : SeqDict Date (Drawing (Discord.Id Discord.UserId))
     , permissionOverwrites : List Discord.Overwrite
+    , position : Int
+    , parentId : Maybe (Discord.Id Discord.ChannelId)
     }
 
 
@@ -505,6 +519,8 @@ type alias DiscordFrontendChannel =
     , threads : SeqDict (Id ChannelMessageId) DiscordFrontendThread
     , dateDividerDrawings : SeqDict Date (Drawing (Discord.Id Discord.UserId))
     , permissionOverwrites : List Discord.Overwrite
+    , position : Int
+    , parentId : Maybe (Discord.Id Discord.ChannelId)
     }
 
 
@@ -986,6 +1002,32 @@ canViewDiscordGuild linkedDiscordUsers membersAndOwner =
         || not (SeqDict.isEmpty (SeqDict.intersect (MembersAndOwner.members membersAndOwner) linkedDiscordUsers))
 
 
+{-| Only the categories that hold at least one of the given channels. This keeps the names of
+categories someone can't see any channel in from reaching them.
+-}
+discordCategoriesInUse :
+    SeqDict (Discord.Id Discord.ChannelId) { a | parentId : Maybe (Discord.Id Discord.ChannelId) }
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+discordCategoriesInUse channels categories =
+    let
+        parentIds : SeqSet (Discord.Id Discord.ChannelId)
+        parentIds =
+            SeqDict.foldl
+                (\_ channel set ->
+                    case channel.parentId of
+                        Just parentId ->
+                            SeqSet.insert parentId set
+
+                        Nothing ->
+                            set
+                )
+                SeqSet.empty
+                channels
+    in
+    SeqDict.filter (\categoryId _ -> SeqSet.member categoryId parentIds) categories
+
+
 canViewDiscordChannel :
     Discord.Id Discord.GuildId
     -> { a | permissionOverwrites : List Discord.Overwrite }
@@ -1048,6 +1090,8 @@ discordChannelToFrontend guildId guild linkedDiscordUsers threadRoute channel =
                     channel.threads
             , dateDividerDrawings = channel.dateDividerDrawings
             , permissionOverwrites = channel.permissionOverwrites
+            , position = channel.position
+            , parentId = channel.parentId
             }
                 |> Just
 
@@ -2407,9 +2451,115 @@ announcementChannel guild =
     SeqDict.keys guild.channels |> List.head |> Maybe.withDefault (Id.fromInt 0)
 
 
-discordAnnouncementChannel : { a | channels : SeqDict (Discord.Id Discord.ChannelId) b } -> Discord.Id Discord.ChannelId
+{-| The channel at the top of the guild's channel list.
+-}
+discordAnnouncementChannel :
+    { a
+        | channels : SeqDict (Discord.Id Discord.ChannelId) { b | position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) }
+        , categories : SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    }
+    -> Discord.Id Discord.ChannelId
 discordAnnouncementChannel guild =
-    SeqDict.keys guild.channels |> List.head |> Maybe.withDefault (Discord.idFromUInt64 (UInt64.fromInt 0))
+    let
+        groups : DiscordChannelGroups { b | position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) }
+        groups =
+            discordChannelsInDiscordOrder guild
+    in
+    case groups.uncategorized ++ List.concatMap .channels groups.categories of
+        ( channelId, _ ) :: _ ->
+            channelId
+
+        [] ->
+            Discord.idFromUInt64 (UInt64.fromInt 0)
+
+
+type alias DiscordChannelGroups channel =
+    { uncategorized : List ( Discord.Id Discord.ChannelId, channel )
+    , categories :
+        List
+            { categoryId : Discord.Id Discord.ChannelId
+            , category : DiscordCategory
+            , channels : List ( Discord.Id Discord.ChannelId, channel )
+            }
+    }
+
+
+{-| Orders a guild's channels the way Discord's channel list does: channels outside any category
+first, then each category, both by position with ties broken by id. A channel whose category we
+don't have is treated as outside any category. Categories with none of the channels in them are left
+out.
+-}
+discordChannelsInDiscordOrder :
+    { a
+        | channels : SeqDict (Discord.Id Discord.ChannelId) { b | position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) }
+        , categories : SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    }
+    -> DiscordChannelGroups { b | position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) }
+discordChannelsInDiscordOrder guild =
+    let
+        byCategory : SeqDict (Maybe (Discord.Id Discord.ChannelId)) (List ( Discord.Id Discord.ChannelId, { b | position : Int, parentId : Maybe (Discord.Id Discord.ChannelId) } ))
+        byCategory =
+            SeqDict.foldr
+                (\channelId channel dict ->
+                    let
+                        categoryId : Maybe (Discord.Id Discord.ChannelId)
+                        categoryId =
+                            case channel.parentId of
+                                Just parentId ->
+                                    if SeqDict.member parentId guild.categories then
+                                        Just parentId
+
+                                    else
+                                        Nothing
+
+                                Nothing ->
+                                    Nothing
+                    in
+                    SeqDict.update
+                        categoryId
+                        (\maybeList -> ( channelId, channel ) :: Maybe.withDefault [] maybeList |> Just)
+                        dict
+                )
+                SeqDict.empty
+                guild.channels
+    in
+    { uncategorized =
+        SeqDict.get Nothing byCategory
+            |> Maybe.withDefault []
+            |> List.sortWith (\( idA, a ) ( idB, b ) -> compareDiscordPosition idA a.position idB b.position)
+    , categories =
+        SeqDict.toList guild.categories
+            |> List.sortWith (\( idA, a ) ( idB, b ) -> compareDiscordPosition idA a.position idB b.position)
+            |> List.filterMap
+                (\( categoryId, category ) ->
+                    case SeqDict.get (Just categoryId) byCategory of
+                        Just channels ->
+                            { categoryId = categoryId
+                            , category = category
+                            , channels =
+                                List.sortWith
+                                    (\( idA, a ) ( idB, b ) -> compareDiscordPosition idA a.position idB b.position)
+                                    channels
+                            }
+                                |> Just
+
+                        Nothing ->
+                            Nothing
+                )
+    }
+
+
+compareDiscordPosition : Discord.Id Discord.ChannelId -> Int -> Discord.Id Discord.ChannelId -> Int -> Order
+compareDiscordPosition idA positionA idB positionB =
+    case compare positionA positionB of
+        EQ ->
+            UInt64.compare (Discord.idToUInt64 idA) (Discord.idToUInt64 idB)
+
+        LT ->
+            LT
+
+        GT ->
+            GT
 
 
 slackAnnouncementChannel : { a | channels : SeqDict (Slack.Id Slack.ChannelId) b } -> Maybe (Slack.Id Slack.ChannelId)

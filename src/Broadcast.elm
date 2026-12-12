@@ -25,6 +25,7 @@ module Broadcast exposing
     , toDiscordDmChannel
     , toDiscordDmChannelExcludingOne
     , toDiscordGuild
+    , toDiscordGuildCategory
     , toDiscordGuildChannel
     , toDiscordGuildChannelExcludingOne
     , toDmChannel
@@ -392,6 +393,35 @@ toDiscordGuildChannel guildId channelId msg model =
         (\otherClientId -> ChangeBroadcast msg |> Lamdera.sendToFrontend otherClientId)
         (discordGuildChannelConnections guildId channelId model)
         |> Command.batch
+
+
+{-| Everyone who can see at least one channel in the category.
+-}
+toDiscordGuildCategory :
+    Discord.Id Discord.GuildId
+    -> Discord.Id Discord.ChannelId
+    -> LocalMsg
+    -> BackendModel
+    -> Command BackendOnly ToFrontend msg
+toDiscordGuildCategory guildId categoryId msg model =
+    case SeqDict.get guildId model.discordGuilds of
+        Just guild ->
+            SeqDict.foldl
+                (\channelId channel set ->
+                    if channel.parentId == Just categoryId then
+                        List.foldl SeqSet.insert set (discordGuildChannelConnections guildId channelId model)
+
+                    else
+                        set
+                )
+                SeqSet.empty
+                guild.channels
+                |> SeqSet.toList
+                |> List.map (\clientId -> ChangeBroadcast msg |> Lamdera.sendToFrontend clientId)
+                |> Command.batch
+
+        Nothing ->
+            Command.none
 
 
 toDiscordGuild : Discord.Id Discord.GuildId -> LocalMsg -> BackendModel -> Command BackendOnly ToFrontend msg
