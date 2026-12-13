@@ -25,7 +25,7 @@ import Effect.Browser.Dom as Dom exposing (HtmlId)
 import FileStatus exposing (FileHash)
 import GuildIcon exposing (ChannelNotificationType(..))
 import Html.Attributes
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), UserId)
+import Id exposing (AnyGuildId(..), AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), UserId)
 import LinkedAndOtherDiscordUsers
 import List.Extra
 import LocalState exposing (DiscordFrontendGuild, FrontendGuild, LocalState, SlackFrontendDmChannel, SlackFrontendWorkspace)
@@ -133,15 +133,34 @@ guildColumn isMobile route local canScroll2 =
                     )
                     (SeqDict.toList local.slackDmChannels)
                 ++ GuildIcon.showFriendsButton (PressedLink (HomePageRoute Nothing))
-                :: List.map
-                    (\( guildId, guild ) -> Ui.Lazy.lazy4 guildIcon local.localUser route guildId guild)
-                    (SeqDict.toList local.guilds)
-                ++ List.map
-                    (\( teamId, workspace ) -> Ui.Lazy.lazy4 slackWorkspaceIcons route local.localUser teamId workspace)
-                    (SeqDict.toList local.slackWorkspaces)
-                ++ List.map
-                    (\( guildId, guild ) -> Ui.Lazy.lazy4 discordGuildIcon local.localUser route guildId guild)
-                    (SeqDict.toList local.discordGuilds)
+                :: List.filterMap
+                    (\anyGuildId ->
+                        case anyGuildId of
+                            AnyGuild_Guild guildId ->
+                                case SeqDict.get guildId local.guilds of
+                                    Just guild ->
+                                        Ui.Lazy.lazy4 guildIcon local.localUser route guildId guild |> Just
+
+                                    Nothing ->
+                                        Nothing
+
+                            AnyGuild_Slack teamId ->
+                                case SeqDict.get teamId local.slackWorkspaces of
+                                    Just workspace ->
+                                        Ui.Lazy.lazy4 slackWorkspaceIcons route local.localUser teamId workspace |> Just
+
+                                    Nothing ->
+                                        Nothing
+
+                            AnyGuild_Discord guildId ->
+                                case SeqDict.get guildId local.discordGuilds of
+                                    Just guild ->
+                                        Ui.Lazy.lazy4 discordGuildIcon local.localUser route guildId guild |> Just
+
+                                    Nothing ->
+                                        Nothing
+                    )
+                    (LocalState.guildOrder local)
                 ++ [ GuildIcon.addGuildButton
                         (Dom.id "guild_createGuild")
                         (route == NewGuildRoute)
@@ -1237,6 +1256,9 @@ canChangeUnreadNotificationCount change =
         Local_SetEmbedVisibility _ ->
             False
 
+        Local_SetDeletedMessageVisibility _ ->
+            False
+
         Local_ScheduleAccountDeletion _ ->
             False
 
@@ -1347,6 +1369,9 @@ canChangeUnreadNotificationCount change =
             False
 
         Local_SetE2eeRisksAccepted _ ->
+            False
+
+        Local_SetGuildOrder _ ->
             False
 
         Local_AcceptE2ee _ _ _ ->

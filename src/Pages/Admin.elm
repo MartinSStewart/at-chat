@@ -94,6 +94,7 @@ import PersonName
 import Ports
 import Postmark
 import Quantity
+import RichText
 import Route
 import SeqDict exposing (SeqDict)
 import SeqDictHelper
@@ -5003,6 +5004,7 @@ discordUserLabel userId discordUser =
     Ui.row
         [ Ui.spacing 8, Ui.width Ui.shrink ]
         [ User.discordProfileImage
+            RichText.defaultColor
             userId
             (case discordUser of
                 FullData_ForAdmin data ->

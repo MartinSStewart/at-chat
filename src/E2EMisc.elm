@@ -8,11 +8,13 @@ module E2EMisc exposing
     , codeBlockInputTest
     , colorPickerTest
     , deleteAccountTest
+    , deletedMessagesAreHiddenTest
     , dmThreadsTest
     , emojiSuggestionTest
     , escapeClosesUserOptionsTest
     , exportChannelTest
     , exportDmChannelTest
+    , guildOrderTest
     , hourlyOrphanedFilesTest
     , importChannelTest
     , inactiveThreadsAreHiddenTest
@@ -202,6 +204,63 @@ reactionPopupNamesEmojiTest config =
                         , Test.Html.Selector.text ":heart:"
                         ]
                     )
+                ]
+            )
+        ]
+
+
+{-| Deleted messages leave nothing behind in the conversation, unless a thread hangs off one,
+in which case the placeholder stays so the thread can still be opened. A user setting brings
+the placeholders back, for that user only.
+-}
+deletedMessagesAreHiddenTest :
+    T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> T.EndToEndTest ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+deletedMessagesAreHiddenTest config =
+    let
+        deleteMessage admin messageId =
+            T.group
+                [ admin.mouseEnter 100 (Dom.id ("guild_message_" ++ String.fromInt messageId)) ( 10, 10 ) []
+                , admin.custom
+                    100
+                    (Dom.id "miniView_showFullMenu")
+                    "click"
+                    (Json.Encode.object [ ( "clientX", Json.Encode.int 500 ), ( "clientY", Json.Encode.int 300 ) ])
+                , admin.click 100 (Dom.id "messageMenu_deleteMessage")
+                ]
+    in
+    E2EHelper.startTest
+        "Deleted messages are hidden unless they started a thread or the user wants them shown"
+        E2EHelper.startTime
+        config
+        [ E2EHelper.connectTwoUsersAndJoinNewGuild
+            E2EHelper.desktopWindow
+            (\admin user ->
+                [ E2EHelper.writeMessage admin 1000 "Has a thread"
+                , E2EHelper.writeMessage admin 100 "Gets deleted"
+                , E2EHelper.writeMessage admin 100 "Stays"
+                , E2EHelper.createThread admin (Id.fromInt 1)
+                , E2EHelper.writeMessage admin 100 "In the thread"
+                , admin.click 100 (Dom.id "guild_openChannel_0")
+                , deleteMessage admin 1
+                , deleteMessage admin 2
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.id "guild_message_1" ])
+                , user.checkView 0 (Test.Html.Query.hasNot [ Test.Html.Selector.id "guild_message_2" ])
+                , user.checkView
+                    100
+                    (\html ->
+                        Test.Html.Query.find [ Test.Html.Selector.id (Dom.idToString Pages.Guild.conversationContainerId) ] html
+                            |> Test.Html.Query.findAll [ Test.Html.Selector.exactText LocalState.messageDeleted ]
+                            |> Test.Html.Query.count (Expect.equal 1)
+                    )
+                , user.checkView 0 (Test.Html.Query.has [ Test.Html.Selector.exactText "Stays" ])
+                , user.click 100 (Dom.id "guild_showUserOptions")
+                , -- Each option's click handler is on a wrapper elm-ui gives no id, so this picks the
+                  -- option after the selected one with the keyboard instead.
+                  user.keyUp 100 (Dom.id "userOptions_deletedMessageVisibility") "ArrowDown" []
+                , user.click 100 (Dom.id "userOptions_closeUserOptions")
+                , user.checkView 100 (Test.Html.Query.has [ Test.Html.Selector.id "guild_message_2" ])
+                , admin.checkView 0 (Test.Html.Query.hasNot [ Test.Html.Selector.id "guild_message_2" ])
                 ]
             )
         ]
@@ -1464,6 +1523,117 @@ openLastViewedGuildOnStartupTest config =
             (\admin ->
                 [ E2EHelper.handleLogin E2EHelper.firefoxDesktop E2EHelper.adminEmail admin
                 , admin.checkModel 100 checkHomePageRoute
+                ]
+            )
+        ]
+
+
+{-| Guilds are put in order from the user settings, by dragging them by their handle, rather
+than in the guild column itself where it's easy to move one by accident.
+-}
+guildOrderTest :
+    T.Config ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+    -> T.EndToEndTest ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+guildOrderTest config =
+    let
+        firstGuild : Id.AnyGuildId
+        firstGuild =
+            Id.AnyGuild_Guild (Id.fromInt 0)
+
+        secondGuild : Id.AnyGuildId
+        secondGuild =
+            Id.AnyGuild_Guild (Id.fromInt 1)
+
+        thirdGuild : Id.AnyGuildId
+        thirdGuild =
+            Id.AnyGuild_Guild (Id.fromInt 2)
+
+        pointerEvent : Int -> Json.Encode.Value
+        pointerEvent clientY =
+            Json.Encode.object
+                [ ( "clientY", Json.Encode.int clientY )
+                , ( "button", Json.Encode.int 0 )
+                , ( "buttons", Json.Encode.int 1 )
+                , ( "isPrimary", Json.Encode.bool True )
+                ]
+
+        checkGuildOrder : List Id.AnyGuildId -> FrontendModel -> Result String ()
+        checkGuildOrder expected model =
+            withLocalState
+                model
+                (\local ->
+                    if LocalState.guildOrder local == expected then
+                        Ok ()
+
+                    else
+                        Err "The guilds are in the wrong order"
+                )
+
+        createGuild : T.FrontendActions ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2 -> String -> List (T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2)
+        createGuild admin name =
+            [ admin.click 100 (Dom.id "guild_createGuild")
+            , admin.input 100 (Dom.id "newGuildName") name
+            , admin.click 100 (Dom.id "guild_createGuildSubmit")
+            ]
+    in
+    E2EHelper.startTest
+        "Dragging a guild in the user settings moves it in the guild column"
+        E2EHelper.startTime
+        config
+        [ T.connectFrontend
+            100
+            E2EHelper.sessionId0
+            "/"
+            E2EHelper.desktopWindow
+            (\admin ->
+                [ E2EHelper.handleLogin E2EHelper.firefoxDesktop E2EHelper.adminEmail admin
+                , T.group (createGuild admin "Second guild")
+                , admin.checkModel 100 (checkGuildOrder [ firstGuild, secondGuild ])
+                , T.connectFrontend
+                    100
+                    E2EHelper.sessionId0
+                    "/"
+                    E2EHelper.desktopWindow
+                    (\otherTab ->
+                        [ T.andThen
+                            10
+                            (\data -> [ otherTab.portEvent 10 "load_startup_data_from_js" (E2EHelper.startupDataJson data.time E2EHelper.firefoxDesktop) ])
+                        , admin.click 1000 (Dom.id "guild_showUserOptions")
+                        , admin.click 100 (Dom.id "userOptions_guildOrder")
+
+                        -- Moving less than half a row leaves the guild where it was
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointerdown" (pointerEvent 500)
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointermove" (pointerEvent (500 - UserOptions.guildOrderRowHeight // 3))
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointerup" (pointerEvent (500 - UserOptions.guildOrderRowHeight // 3))
+                        , admin.checkModel 100 (checkGuildOrder [ firstGuild, secondGuild ])
+
+                        -- A whole row up swaps it with the guild above
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointerdown" (pointerEvent 500)
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointermove" (pointerEvent (500 - UserOptions.guildOrderRowHeight))
+                        , admin.custom 100 (UserOptions.guildOrderHandleId secondGuild) "pointerup" (pointerEvent (500 - UserOptions.guildOrderRowHeight))
+                        , admin.checkModel 100 (checkGuildOrder [ secondGuild, firstGuild ])
+                        , otherTab.checkModel 100 (checkGuildOrder [ secondGuild, firstGuild ])
+                        , T.checkBackend
+                            100
+                            (\backend ->
+                                case NonemptyDict.get Broadcast.adminUserId (E2EHelper.unwrapBackend backend).users of
+                                    Just user ->
+                                        if user.guildOrder == [ secondGuild, firstGuild ] then
+                                            Ok ()
+
+                                        else
+                                            Err "The backend didn't save the guild order"
+
+                                    Nothing ->
+                                        Err "Admin user not found"
+                            )
+
+                        -- A guild joined afterwards goes at the end
+                        , admin.click 100 (Dom.id "userOptions_closeUserOptions")
+                        , T.group (createGuild admin "Third guild")
+                        , admin.checkModel 100 (checkGuildOrder [ secondGuild, firstGuild, thirdGuild ])
+                        ]
+                    )
                 ]
             )
         ]

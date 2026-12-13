@@ -34,6 +34,7 @@ import MyUi
 import NonemptyDict
 import NonemptySet
 import PersonName
+import RichText
 import Route exposing (ChannelRoute(..), ChannelsVisibleOnMobile(..), DiscordChannelRoute(..), Route(..), ShowChannelSettings(..), SlackChannelRoute(..), ThreadRouteWithFriends(..))
 import SeqDict exposing (SeqDict)
 import Slack
@@ -45,6 +46,7 @@ import Ui.Events
 import Ui.Font
 import Ui.Input
 import User exposing (FrontendUser)
+import UserColor exposing (UserColor)
 import UserSession exposing (DiscordFrontendUser, SlackFrontendUser)
 
 
@@ -61,7 +63,7 @@ type alias SearchResult =
 type ResultIcon
     = ChannelIcon
     | UserIcon (Maybe FrontendUser)
-    | DiscordUserIcon (Discord.Id Discord.UserId) (Maybe FileHash)
+    | DiscordUserIcon (Discord.Id Discord.UserId) UserColor (Maybe FileHash)
     | SlackUserIcon (Maybe SlackFrontendUser)
 
 
@@ -383,10 +385,10 @@ discordDmResult local channelId dmChannel =
             , icon =
                 case members of
                     ( userId, user ) :: _ ->
-                        DiscordUserIcon userId user.icon
+                        DiscordUserIcon userId user.color user.icon
 
                     [] ->
-                        DiscordUserIcon currentUserId Nothing
+                        DiscordUserIcon currentUserId RichText.defaultColor Nothing
             , source = FromDiscord
             , route =
                 DiscordDmRoute
@@ -653,10 +655,10 @@ resultView isMobile isSelected index result =
                 UserIcon user ->
                     Ui.el [ Ui.width Ui.shrink, MyUi.noShrinking, Ui.centerY, Ui.paddingWith { left = 0, right = 8, top = 0, bottom = 0 } ] (User.smallProfileImage False user)
 
-                DiscordUserIcon userId icon ->
+                DiscordUserIcon userId color icon ->
                     Ui.el
                         [ Ui.width Ui.shrink, MyUi.noShrinking, Ui.centerY, Ui.paddingWith { left = 0, right = 8, top = 0, bottom = 0 } ]
-                        (User.smallDiscordProfileImage userId icon)
+                        (User.smallDiscordProfileImage color userId icon)
 
                 SlackUserIcon user ->
                     Ui.el [ Ui.width Ui.shrink, MyUi.noShrinking, Ui.centerY, Ui.paddingWith { left = 0, right = 8, top = 0, bottom = 0 } ] (User.smallProfileImage False user)

@@ -2964,6 +2964,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                 Local_SetEmbedVisibility _ ->
                     False
 
+                Local_SetDeletedMessageVisibility _ ->
+                    False
+
                 Local_ScheduleAccountDeletion _ ->
                     False
 
@@ -3069,6 +3072,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                     True
 
                 Local_SetE2eeRisksAccepted _ ->
+                    False
+
+                Local_SetGuildOrder _ ->
                     False
 
                 Local_AcceptE2ee _ _ _ ->
@@ -3282,7 +3288,7 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_UnlinkDiscordUser _ ->
                             True
 
-                        Types.Server_DiscordChannelCreated _ _ _ _ _ _ ->
+                        Types.Server_DiscordChannelCreated _ _ _ _ _ _ _ _ ->
                             True
 
                         Types.Server_DiscordDmChannelCreated _ _ ->
@@ -3330,10 +3336,16 @@ attackerShouldNotGetThisToFrontend toFrontend =
                         Types.Server_DiscordGuildLeftOrDeleted _ _ ->
                             True
 
-                        Types.Server_DiscordUpdateChannel _ _ _ _ _ ->
+                        Types.Server_DiscordUpdateChannel _ _ _ _ _ _ _ ->
                             True
 
                         Types.Server_DiscordChannelDeleted _ _ ->
+                            True
+
+                        Types.Server_DiscordUpdateCategory _ _ _ ->
+                            True
+
+                        Types.Server_DiscordCategoryDeleted _ _ ->
                             True
 
                         Types.Server_DiscordUpdateGuild _ _ _ _ ->
@@ -3382,6 +3394,9 @@ attackerShouldNotGetThisToFrontend toFrontend =
                             True
 
                         Types.Server_SetMuteGuild _ _ ->
+                            True
+
+                        Types.Server_SetGuildOrder _ ->
                             True
 
                         Types.Server_SetMuteDiscordGuild _ _ ->
@@ -3746,6 +3761,7 @@ allAttackerLocalChanges =
     , Local_SetSheepGameQuestions (IdArray.fromList [ { text = "hacked", attachedFiles = SeqDict.empty } ])
     , Local_SetEmailNotifications User.NotifyMeWhenMentioned
     , Local_SetEmbedVisibility User.HideEmbeds
+    , Local_SetDeletedMessageVisibility User.ShowDeletedMessages
     , Local_ScheduleAccountDeletion messageTime
     , Local_CancelAccountDeletion
     , Local_StartReloadingDiscordUser messageTime discordUserId
@@ -3804,6 +3820,7 @@ allAttackerLocalChanges =
     , Local_DisableE2ee { otherUserId = Broadcast.adminUserId } EmptyPlaceholder
     , Local_DecryptOldMessages { otherUserId = Broadcast.adminUserId } (Time.millisToPosix 0) []
     , Local_SetE2eeRisksAccepted True
+    , Local_SetGuildOrder []
     , Local_AcceptE2ee { otherUserId = Broadcast.adminUserId } startTime EmptyPlaceholder
     , Local_SendEncryptedMessage
         startTime

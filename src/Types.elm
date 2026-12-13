@@ -21,6 +21,7 @@ module Types exposing
     , FrontendModel_(..)
     , FrontendMsg
     , FrontendMsg_(..)
+    , GuildOrderDrag
     , ImportChannelError(..)
     , ImportChannelStatus(..)
     , InitialLoadRequest(..)
@@ -108,14 +109,14 @@ import FileStatus exposing (Attachment, BackendFileData, FileData, FileDataWithI
 import Game
 import Go
 import GuildName exposing (GuildName)
-import Id exposing (AnyGuildOrDmId, ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId, ExportChannelId, GamePublicId, GuildId, GuildOrDmId, Id, InviteLinkId, QuestionId, SlackGuildOrDmId, StickerId, ThreadMessageId, ThreadRoute, ThreadRouteWithMaybeMessage, ThreadRouteWithMessage, UserId, Viewing_DiscordDmId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId, ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId, ExportChannelId, GamePublicId, GuildId, GuildOrDmId, Id, InviteLinkId, QuestionId, SlackGuildOrDmId, StickerId, ThreadMessageId, ThreadRoute, ThreadRouteWithMaybeMessage, ThreadRouteWithMessage, UserId, Viewing_DiscordDmId, Viewing_DmId)
 import IdArray exposing (IdArray)
 import ImageEditor
 import ImageViewer
 import LinkedAndOtherDiscordUsers exposing (DiscordFrontendCurrentUser, LinkedAndOtherDiscordUsers)
 import List.Nonempty exposing (Nonempty)
 import Local exposing (ChangeId, Local)
-import LocalState exposing (BackendChannel, BackendGuild, BackupContents, ConnectionData, DeletedBackendGuild, DiscordBackendChannel, DiscordBackendGuild, DiscordChannelReload, DiscordFrontendGuild, DiscordRole, FrontendChannel, FrontendGuild, JoinGuildError, LastBackup, LoadingDiscordChannel, LocalState, PrivateVapidKey, SlackFrontendDmChannel, SlackFrontendWorkspace, WebsocketClosedEvent)
+import LocalState exposing (BackendChannel, BackendGuild, BackupContents, ConnectionData, DeletedBackendGuild, DiscordBackendChannel, DiscordBackendGuild, DiscordCategory, DiscordChannelReload, DiscordFrontendGuild, DiscordRole, FrontendChannel, FrontendGuild, JoinGuildError, LastBackup, LoadingDiscordChannel, LocalState, PrivateVapidKey, SlackFrontendDmChannel, SlackFrontendWorkspace, WebsocketClosedEvent)
 import Log exposing (Log)
 import LoginForm exposing (LoginForm)
 import Maybe exposing (Maybe)
@@ -158,7 +159,7 @@ import Touch exposing (Drag, Touch)
 import TwoFactorAuthentication exposing (TwoFactorAuthentication, TwoFactorAuthenticationSetup, TwoFactorState)
 import Ui.Anim
 import Url exposing (Url)
-import User exposing (BackendUser, EmailNotifications, EmbedVisibility, FrontendCurrentUser, FrontendUser, NotificationLevel)
+import User exposing (BackendUser, DeletedMessageVisibility, EmailNotifications, EmbedVisibility, FrontendCurrentUser, FrontendUser, NotificationLevel)
 import UserAgent exposing (UserAgent)
 import UserColor exposing (UserColor)
 import UserSession exposing (ChannelHeaderTab, DiscordFrontendUser, FrontendUserSession, NotificationMode, SlackFrontendUser, ToBeFilledInByBackend, UserOptionSection, UserSession)
@@ -326,10 +327,17 @@ type alias EncryptionRequests =
     }
 
 
+{-| The message input is cleared as soon as send is pressed, before the browser has
+encrypted anything, so that pressing it again can't send the message a second time. What
+was in the input is kept here so it can be put back if encrypting fails.
+-}
 type alias PendingEncryptedMessage =
     { otherUserId : Id UserId
     , threadRoute : Message.ThreadRouteWithRepliedTo
     , contentAndEmbeds : MessageContent (Id UserId) (Id ChannelId)
+    , draft : NonemptyString
+    , replyTo : Maybe (Message.RepliedTo ChannelMessageId)
+    , filesToUpload : Maybe (NonemptyDict (Id FileId) FileStatus)
     }
 
 
@@ -397,6 +405,18 @@ type alias UserOptionsModel =
     , removedSlackTeams : SeqSet (Slack.Id Slack.TeamId)
     , pressedSubmitSlackData : Bool
     , linkSlackResult : Maybe LinkSlackResult
+    , guildOrderDrag : Maybe GuildOrderDrag
+    }
+
+
+{-| A guild being dragged to a new place in the guild order list. The y coordinates are
+clientY, in CSS pixels.
+-}
+type alias GuildOrderDrag =
+    { guildId : AnyGuildId
+    , startIndex : Int
+    , startY : Float
+    , currentY : Float
     }
 
 
@@ -695,6 +715,10 @@ type FrontendMsg_
     | SelectedNotificationMode NotificationMode
     | SelectedEmailNotifications EmailNotifications
     | SelectedEmbedVisibility EmbedVisibility
+    | SelectedDeletedMessageVisibility DeletedMessageVisibility
+    | PointerDownGuildOrderHandle AnyGuildId Float
+    | PointerMovedGuildOrder Float
+    | PointerUpGuildOrder
     | PressedDeleteAccount
     | PressedAccountDeletionBanner
     | PressedCloseAccountDeletionBanner
@@ -957,6 +981,7 @@ type BackendMsg
     | GotDiscordDmChannelMessages Time.Posix (Discord.Id Discord.UserId) (Discord.Id Discord.PrivateChannelId) (Result Discord.HttpError (List Discord.Message))
     | GotTimeForFailedToParseDiscordWebsocket (Maybe String) String Time.Posix
     | GotTimeForDiscordForumPostRenamed Discord.Channel Time.Posix
+    | GotTimeForDiscordGuildBan Discord.GuildBanAdd Time.Posix
     | GotGuildMessageEmbed (Id GuildId) (Id ChannelId) ThreadRouteWithMessage ( Url, Result Http.Error EmbedData )
     | GotDmMessageEmbed DmChannelId ThreadRouteWithMessage ( Url, Result Http.Error EmbedData )
     | SlackGotMessageEmbed SlackGuildOrDmId ThreadRouteWithMessage ( Url, Result Http.Error EmbedData )
@@ -1344,7 +1369,7 @@ type ServerChange
     | Server_TextEditor TextEditor.ServerChange
     | Server_LinkDiscordUser (Discord.Id Discord.UserId) DiscordFrontendCurrentUser
     | Server_UnlinkDiscordUser (Discord.Id Discord.UserId)
-    | Server_DiscordChannelCreated (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) Bool ChannelName (OptionalData (Maybe String)) (List Discord.Overwrite)
+    | Server_DiscordChannelCreated (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) Bool ChannelName (OptionalData (Maybe String)) (List Discord.Overwrite) Int (Maybe (Discord.Id Discord.ChannelId))
     | Server_DiscordDmChannelCreated (Discord.Id Discord.PrivateChannelId) (NonemptyDict (Discord.Id Discord.UserId) { messagesSent : Int })
     | Server_DiscordDmChannelRecipientRemoved (Discord.Id Discord.PrivateChannelId) (Discord.Id Discord.UserId)
     | Server_DiscordNeedsAuthAgain (Discord.Id Discord.UserId)
@@ -1369,8 +1394,10 @@ type ServerChange
     | Server_GotDiscordDmMessageEmbed (Discord.Id Discord.PrivateChannelId) (Id ChannelMessageId) ( Url, Result () EmbedData )
     | Server_DiscordGuildJoinedOrCreated (Discord.Id Discord.UserId) (Discord.Id Discord.GuildId) DiscordFrontendGuild
     | Server_DiscordGuildLeftOrDeleted (Discord.Id Discord.UserId) (Discord.Id Discord.GuildId)
-    | Server_DiscordUpdateChannel (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) (OptionalData (Maybe String)) (OptionalData (Maybe String)) (List Discord.Overwrite)
+    | Server_DiscordUpdateChannel (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) (OptionalData (Maybe String)) (OptionalData (Maybe String)) (List Discord.Overwrite) Int (Maybe (Discord.Id Discord.ChannelId))
     | Server_DiscordChannelDeleted (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId)
+    | Server_DiscordUpdateCategory (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) DiscordCategory
+    | Server_DiscordCategoryDeleted (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId)
     | Server_DiscordUpdateGuild (Discord.Id Discord.GuildId) GuildName (Maybe FileHash) (SeqDict (Discord.Id Discord.RoleId) DiscordRole)
     | Server_DiscordUpdateRole (Discord.Id Discord.GuildId) (Discord.Id Discord.RoleId) DiscordRole
     | Server_DiscordUpdateGuildCustomEmojis (Discord.Id Discord.GuildId) (SeqSet (Id CustomEmojiId))
@@ -1386,6 +1413,7 @@ type ServerChange
     | Server_SetMuteDiscordChannel (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) IsMuted
     | Server_SetMuteDiscordThread (Discord.Id Discord.GuildId) (Discord.Id Discord.ChannelId) (Id ChannelMessageId) IsMuted
     | Server_SetMuteGuild (Id GuildId) IsMuted
+    | Server_SetGuildOrder (List AnyGuildId)
     | Server_SetMuteDiscordGuild (Discord.Id Discord.GuildId) IsMuted
     | Server_SetMuteSlackWorkspace (Slack.Id Slack.TeamId) IsMuted
     | Server_SetMuteSlackChannel (Slack.Id Slack.TeamId) (Slack.Id Slack.ChannelId) IsMuted
@@ -1461,6 +1489,7 @@ type LocalChange
     | Local_SetSheepGameQuestions (IdArray QuestionId UserSession.SheepGameQuestion)
     | Local_SetEmailNotifications EmailNotifications
     | Local_SetEmbedVisibility EmbedVisibility
+    | Local_SetDeletedMessageVisibility DeletedMessageVisibility
     | Local_ScheduleAccountDeletion Time.Posix
     | Local_CancelAccountDeletion
     | Local_RegisterPushSubscription Time.Posix RegisterPushSubscription
@@ -1496,6 +1525,7 @@ type LocalChange
     | Local_DisableE2ee Viewing_DmId (ToBeFilledInByBackend ChannelDataToDecrypt)
     | Local_DecryptOldMessages Viewing_DmId Time.Posix (List ( ThreadRouteWithMessage, MessageContent (Id UserId) (Id ChannelId) ))
     | Local_SetE2eeRisksAccepted Bool
+    | Local_SetGuildOrder (List AnyGuildId)
     | Local_AcceptE2ee Viewing_DmId Time.Posix (ToBeFilledInByBackend (SeqDict Viewing_DmId ChannelDataToEncrypt))
     | -- The second ciphertext is the line the recipient's push notification shows. The
       -- server can't write one for a message it can't read, so the sender encrypts it too.

@@ -99,7 +99,7 @@ import Html exposing (Html)
 import Html.Attributes
 import Html.Events
 import Icons
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_DmId)
 import ImageEditor
 import ImageViewer
 import Json.Decode
@@ -340,6 +340,9 @@ pendingChangesText localChange =
         Local_SetEmbedVisibility _ ->
             Just "Set embed visibility"
 
+        Local_SetDeletedMessageVisibility _ ->
+            Just "Set deleted message visibility"
+
         Local_ScheduleAccountDeletion _ ->
             Just "Scheduled account deletion"
 
@@ -480,6 +483,9 @@ pendingChangesText localChange =
 
         Local_SetE2eeRisksAccepted _ ->
             Just "Accepted the end-to-end encryption risks"
+
+        Local_SetGuildOrder _ ->
+            Just "Changed the guild order"
 
         Local_AcceptE2ee _ _ _ ->
             Just "Started end-to-end encryption"
@@ -3432,6 +3438,18 @@ isPressMsg msg =
         SelectedEmbedVisibility _ ->
             True
 
+        SelectedDeletedMessageVisibility _ ->
+            True
+
+        PointerDownGuildOrderHandle _ _ ->
+            False
+
+        PointerMovedGuildOrder _ ->
+            False
+
+        PointerUpGuildOrder ->
+            False
+
         PressedDeleteAccount ->
             True
 
@@ -5419,6 +5437,14 @@ changeUpdate localMsg local =
                     in
                     { local | localUser = { localUser | user = User.setEmbedVisibility embedVisibility localUser.user } }
 
+                Local_SetDeletedMessageVisibility deletedMessageVisibility ->
+                    let
+                        localUser : LocalUser
+                        localUser =
+                            local.localUser
+                    in
+                    { local | localUser = { localUser | user = User.setDeletedMessageVisibility deletedMessageVisibility localUser.user } }
+
                 Local_ScheduleAccountDeletion deleteAt ->
                     let
                         localUser : LocalUser
@@ -5722,6 +5748,9 @@ changeUpdate localMsg local =
                             localUser.user
                     in
                     { local | localUser = { localUser | user = { user | e2eeRisksAccepted = isAccepted } } }
+
+                Local_SetGuildOrder guildOrder ->
+                    setGuildOrder guildOrder local
 
                 Local_EncryptOldMessages { otherUserId } messages ->
                     { local
@@ -6883,7 +6912,7 @@ changeUpdate localMsg local =
                             { localUser | discordUsers = LinkedAndOtherDiscordUsers.unlinkUser userId localUser.discordUsers }
                     }
 
-                Server_DiscordChannelCreated guildId channelId isForum channelName topic permissionOverwrites ->
+                Server_DiscordChannelCreated guildId channelId isForum channelName topic permissionOverwrites position parentId ->
                     { local
                         | discordGuilds =
                             SeqDict.updateIfExists
@@ -6904,6 +6933,8 @@ changeUpdate localMsg local =
                                                                         ChannelDescription.empty
                                                                 , isForum = isForum
                                                                 , permissionOverwrites = permissionOverwrites
+                                                                , position = position
+                                                                , parentId = parentId
                                                             }
                                                                 |> Just
 
@@ -6919,6 +6950,8 @@ changeUpdate localMsg local =
                                                             , threads = SeqDict.empty
                                                             , dateDividerDrawings = SeqDict.empty
                                                             , permissionOverwrites = permissionOverwrites
+                                                            , position = position
+                                                            , parentId = parentId
                                                             }
                                                                 |> Just
                                                 )
@@ -7265,7 +7298,7 @@ changeUpdate localMsg local =
                                 local.discordGuilds
                     }
 
-                Server_DiscordUpdateChannel guildId channelId name topic permissionOverwrites ->
+                Server_DiscordUpdateChannel guildId channelId name topic permissionOverwrites position parentId ->
                     { local
                         | discordGuilds =
                             SeqDict.updateIfExists
@@ -7283,6 +7316,8 @@ changeUpdate localMsg local =
                                             , description =
                                                 LocalState.discordTopicToDescription topic channel.description
                                             , permissionOverwrites = permissionOverwrites
+                                            , position = position
+                                            , parentId = parentId
                                         }
                                     )
                                     channelId
@@ -7296,6 +7331,24 @@ changeUpdate localMsg local =
                             SeqDict.updateIfExists
                                 guildId
                                 (\guild -> { guild | channels = SeqDict.remove channelId guild.channels })
+                                local.discordGuilds
+                    }
+
+                Server_DiscordUpdateCategory guildId categoryId category ->
+                    { local
+                        | discordGuilds =
+                            SeqDict.updateIfExists
+                                guildId
+                                (\guild -> { guild | categories = SeqDict.insert categoryId category guild.categories })
+                                local.discordGuilds
+                    }
+
+                Server_DiscordCategoryDeleted guildId categoryId ->
+                    { local
+                        | discordGuilds =
+                            SeqDict.updateIfExists
+                                guildId
+                                (\guild -> { guild | categories = SeqDict.remove categoryId guild.categories })
                                 local.discordGuilds
                     }
 
@@ -7491,6 +7544,9 @@ changeUpdate localMsg local =
 
                 Server_SetMuteGuild guildId isMuted ->
                     setMuteGuild guildId isMuted local
+
+                Server_SetGuildOrder guildOrder ->
+                    setGuildOrder guildOrder local
 
                 Server_SetMuteDiscordGuild guildId isMuted ->
                     setMuteDiscordGuild guildId isMuted local
@@ -7705,6 +7761,20 @@ joinCallHelper userId time alreadyInCall roomId calls2 local =
                             local.guilds
                     , localUser = { localUser | user = user2, currentlyViewing = currentlyViewing2 }
                 }
+
+
+setGuildOrder : List AnyGuildId -> LocalState -> LocalState
+setGuildOrder guildOrder local =
+    let
+        localUser : LocalUser
+        localUser =
+            local.localUser
+
+        user : FrontendCurrentUser
+        user =
+            localUser.user
+    in
+    { local | localUser = { localUser | user = { user | guildOrder = guildOrder } } }
 
 
 setMuteGuild : Id GuildId -> IsMuted -> LocalState -> LocalState

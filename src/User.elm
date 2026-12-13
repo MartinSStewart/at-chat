@@ -1,6 +1,7 @@
 module User exposing
     ( BackendUser
     , BackendUserStatus(..)
+    , DeletedMessageVisibility(..)
     , EmailNotifications(..)
     , EmbedVisibility(..)
     , FrontendCurrentUser
@@ -40,6 +41,7 @@ module User exposing
     , profileImageSize
     , redactPrivateKeys
     , setColor
+    , setDeletedMessageVisibility
     , setDiscordGuildNotificationLevel
     , setDomainWhitelist
     , setEmailNotifications
@@ -79,7 +81,7 @@ import FileStatus exposing (FileHash)
 import GuildIcon
 import Html exposing (Html)
 import Html.Attributes
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), GuildId, GuildOrDmId(..), Id, SlackGuildOrDmId(..), StickerId, ThreadMessageId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DiscordChannelId, Viewing_DmId, Viewing_SlackChannelId)
 import Json.Decode
 import LinkedAndOtherDiscordUsers exposing (DiscordFrontendCurrentUser, LinkedAndOtherDiscordUsers)
 import Message exposing (MessageContent)
@@ -122,6 +124,7 @@ type alias BackendUser =
     , createdAt : Time.Posix
     , emailNotifications : EmailNotifications
     , embedVisibility : EmbedVisibility
+    , deletedMessageVisibility : DeletedMessageVisibility
     , lastEmailNotification : Time.Posix
     , lastViewedMessage : SeqDict AnyGuildOrDmId (Id ChannelMessageId)
     , lastViewedThreadMessage : SeqDict ( AnyGuildOrDmId, Id ChannelMessageId ) (Id ThreadMessageId)
@@ -151,6 +154,8 @@ type alias BackendUser =
       -- account rather than per conversation so that it is only answered once.
       e2eeRisksAccepted : Bool
     , deleteAccountAt : Maybe Time.Posix
+    , -- The order of the guild column. Guilds that aren't listed go after the ones that are.
+      guildOrder : List AnyGuildId
     }
 
 
@@ -257,6 +262,11 @@ setEmailNotifications emailNotifications user =
     { user | emailNotifications = emailNotifications }
 
 
+setDeletedMessageVisibility : DeletedMessageVisibility -> { a | deletedMessageVisibility : DeletedMessageVisibility } -> { a | deletedMessageVisibility : DeletedMessageVisibility }
+setDeletedMessageVisibility deletedMessageVisibility user =
+    { user | deletedMessageVisibility = deletedMessageVisibility }
+
+
 setEmbedVisibility : EmbedVisibility -> { a | embedVisibility : EmbedVisibility } -> { a | embedVisibility : EmbedVisibility }
 setEmbedVisibility embedVisibility user =
     { user | embedVisibility = embedVisibility }
@@ -299,6 +309,7 @@ type alias FrontendCurrentUser =
     , createdAt : Time.Posix
     , emailNotifications : EmailNotifications
     , embedVisibility : EmbedVisibility
+    , deletedMessageVisibility : DeletedMessageVisibility
     , lastEmailNotification : Time.Posix
     , lastViewedMessage : SeqDict AnyGuildOrDmId (Id ChannelMessageId)
     , lastViewedThreadMessage : SeqDict ( AnyGuildOrDmId, Id ChannelMessageId ) (Id ThreadMessageId)
@@ -324,6 +335,8 @@ type alias FrontendCurrentUser =
     , publicKey : Maybe X25519.PublicKey
     , e2eeRisksAccepted : Bool
     , deleteAccountAt : Maybe Time.Posix
+    , -- The order of the guild column. Guilds that aren't listed go after the ones that are.
+      guildOrder : List AnyGuildId
     }
 
 
@@ -436,6 +449,7 @@ init createdAt name email userIsAdmin =
     , createdAt = createdAt
     , emailNotifications = NeverNotifyMe
     , embedVisibility = ShowEmbeds
+    , deletedMessageVisibility = HideDeletedMessages
     , lastEmailNotification = createdAt
     , lastViewedMessage = SeqDict.empty
     , lastViewedThreadMessage = SeqDict.empty
@@ -461,6 +475,7 @@ init createdAt name email userIsAdmin =
     , publicKey = Nothing
     , e2eeRisksAccepted = False
     , deleteAccountAt = Nothing
+    , guildOrder = []
     }
 
 
@@ -929,6 +944,11 @@ type EmbedVisibility
     | HideEmbeds
 
 
+type DeletedMessageVisibility
+    = ShowDeletedMessages
+    | HideDeletedMessages
+
+
 {-| User containing only publicly visible data
 -}
 type alias FrontendUser =
@@ -1051,6 +1071,7 @@ backendToFrontendCurrent email user =
     , createdAt = user.createdAt
     , emailNotifications = user.emailNotifications
     , embedVisibility = user.embedVisibility
+    , deletedMessageVisibility = user.deletedMessageVisibility
     , lastEmailNotification = user.lastEmailNotification
     , lastViewedMessage = user.lastViewedMessage
     , lastViewedThreadMessage = user.lastViewedThreadMessage
@@ -1076,6 +1097,7 @@ backendToFrontendCurrent email user =
     , publicKey = user.publicKey
     , e2eeRisksAccepted = user.e2eeRisksAccepted
     , deleteAccountAt = user.deleteAccountAt
+    , guildOrder = user.guildOrder
     }
 
 
@@ -1282,13 +1304,15 @@ profileImgHtml fileHash color =
         []
 
 
-discordProfileImage : Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
-discordProfileImage userId maybeFileHash =
+discordProfileImage : UserColor -> Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
+discordProfileImage color userId maybeFileHash =
     Ui.imageLazy
         [ Ui.rounded profileImageRounding
         , Ui.width (Ui.px profileImageSize)
         , Ui.height (Ui.px profileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of
@@ -1302,13 +1326,15 @@ discordProfileImage userId maybeFileHash =
         }
 
 
-smallDiscordProfileImage : Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
-smallDiscordProfileImage userId maybeFileHash =
+smallDiscordProfileImage : UserColor -> Discord.Id Discord.UserId -> Maybe FileHash -> Element msg
+smallDiscordProfileImage color userId maybeFileHash =
     Ui.imageLazy
         [ Ui.rounded smallProfileImageRounding
         , Ui.width (Ui.px smallProfileImageSize)
         , Ui.height (Ui.px smallProfileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of
@@ -1425,14 +1451,14 @@ multipleProfileImages profileImages =
                 Ui.none
 
 
-multipleDiscordProfileImages : List ( Discord.Id Discord.UserId, Maybe FileHash ) -> Element msg
+multipleDiscordProfileImages : List ( Discord.Id Discord.UserId, UserColor, Maybe FileHash ) -> Element msg
 multipleDiscordProfileImages profileImages =
     case profileImages of
         [] ->
             Ui.none
 
-        [ ( userId, single ) ] ->
-            discordProfileImage userId single
+        [ ( userId, color, single ) ] ->
+            discordProfileImage color userId single
 
         [ one, two ] ->
             Ui.el
@@ -1557,13 +1583,15 @@ multipleSlackProfileImages profileImages =
                 Ui.none
 
 
-discordSmallProfileImage : ( Discord.Id Discord.UserId, Maybe FileHash ) -> Element msg
-discordSmallProfileImage ( userId, maybeFileHash ) =
+discordSmallProfileImage : ( Discord.Id Discord.UserId, UserColor, Maybe FileHash ) -> Element msg
+discordSmallProfileImage ( userId, color, maybeFileHash ) =
     Ui.imageLazy
         [ Ui.rounded smallProfileImageRounding
         , Ui.width (Ui.px smallProfileImageSize)
         , Ui.height (Ui.px smallProfileImageSize)
         , Ui.clip
+        , MyUi.htmlStyle "outline" ("solid 1px " ++ profileOutlineColor color)
+        , MyUi.htmlStyle "outline-offset" "-1px"
         ]
         { source =
             case maybeFileHash of

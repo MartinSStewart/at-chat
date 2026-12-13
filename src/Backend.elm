@@ -44,7 +44,7 @@ import FileStatus exposing (Attachment, FileData, FileHash, FileId, PeerToPeerId
 import Game
 import Go
 import GuildName
-import Id exposing (AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), ExportChannelId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DmId)
+import Id exposing (AnyGuildId, AnyGuildOrDmId(..), ChannelId, ChannelMessageId, CustomEmojiId, DiscordGuildOrDmId(..), ExportChannelId(..), GamePublicId, GuildId, GuildOrDmId(..), Id, InviteLinkId, SlackGuildOrDmId(..), StickerId, ThreadRoute(..), ThreadRouteWithMaybeMessage(..), ThreadRouteWithMessage(..), UserId, Viewing_ChannelId, Viewing_DmId)
 import IdArray exposing (IdArray)
 import ImageEditor
 import Lamdera as LamderaCore
@@ -52,7 +52,7 @@ import LinkedAndOtherDiscordUsers
 import List.Extra
 import List.Nonempty exposing (Nonempty(..))
 import Local exposing (ChangeId)
-import LocalState exposing (BackendChannel, BackendGuild, CallStatus(..), ChannelStatus(..), ConnectionData, DiscordBackendChannel, DiscordBackendGuild, DiscordChannelReload, JoinGuildError(..), LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), PrivateVapidKey(..), WebsocketClosedEvent(..))
+import LocalState exposing (BackendChannel, BackendGuild, CallStatus(..), ChannelStatus(..), ConnectionData, DiscordBackendChannel, DiscordBackendGuild, DiscordCategory, DiscordChannelReload, JoinGuildError(..), LastRequest(..), LoadingDiscordChannel(..), LoadingDiscordChannelStep(..), PrivateVapidKey(..), WebsocketClosedEvent(..))
 import Log exposing (Log)
 import LoginForm
 import MembersAndOwner
@@ -1957,6 +1957,9 @@ updateHelper msg model =
         GotTimeForDiscordForumPostRenamed thread time ->
             DiscordSync.handleForumPostRenamed thread time model
 
+        GotTimeForDiscordGuildBan guildBanAdd time ->
+            DiscordSync.handleGuildBan guildBanAdd time model
+
         GotGuildMessageEmbed guildId channelId threadRouteWithMessage result ->
             case SeqDict.get guildId model.guilds of
                 Just guild ->
@@ -2749,7 +2752,8 @@ updateHelper msg model =
                                 (\discordGuild ->
                                     { discordGuild
                                         | roles = Pages.Admin.rolesToDict guild.roles
-                                        , channels = reloadChannelPermissionOverwrites channels discordGuild.channels
+                                        , channels = reloadChannelOverwritesAndPositions channels discordGuild.channels
+                                        , categories = reloadCategories channels discordGuild.categories
                                     }
                                 )
                                 model.discordGuilds
@@ -2885,23 +2889,70 @@ gotCustomEmojis results model =
         results
 
 
-{-| Refresh the permission overwrites of the channels we already track for a guild, using freshly
-fetched channels. Channels we don't track are ignored and every other field of the channels we do
-track is left untouched, so this only updates permission overwrites without affecting anything else.
+{-| Refresh the permission overwrites and positions of the channels we already track for a guild,
+using freshly fetched channels. Channels we don't track are ignored and every other field of the
+channels we do track is left untouched.
 -}
-reloadChannelPermissionOverwrites :
+reloadChannelOverwritesAndPositions :
     List Discord.Channel2
     -> SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
     -> SeqDict (Discord.Id Discord.ChannelId) DiscordBackendChannel
-reloadChannelPermissionOverwrites discordChannels channels =
+reloadChannelOverwritesAndPositions discordChannels channels =
     List.foldl
         (\discordChannel acc ->
             SeqDict.updateIfExists
                 discordChannel.id
-                (\channel -> { channel | permissionOverwrites = discordChannel.permissionOverwrites })
+                (\channel ->
+                    { channel
+                        | permissionOverwrites = discordChannel.permissionOverwrites
+                        , position =
+                            case discordChannel.position of
+                                Included position ->
+                                    position
+
+                                Missing ->
+                                    channel.position
+                        , parentId =
+                            case discordChannel.parentId of
+                                Included parentId ->
+                                    parentId
+
+                                Missing ->
+                                    channel.parentId
+                    }
+                )
                 acc
         )
         channels
+        discordChannels
+
+
+reloadCategories :
+    List Discord.Channel2
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+    -> SeqDict (Discord.Id Discord.ChannelId) DiscordCategory
+reloadCategories discordChannels categories =
+    List.foldl
+        (\discordChannel acc ->
+            case ( discordChannel.type_, discordChannel.name ) of
+                ( Discord.GuildCategory, Included name ) ->
+                    SeqDict.insert
+                        discordChannel.id
+                        { name = ChannelName.fromStringLossy name
+                        , position =
+                            case discordChannel.position of
+                                Included position ->
+                                    position
+
+                                Missing ->
+                                    0
+                        }
+                        acc
+
+                _ ->
+                    acc
+        )
+        categories
         discordChannels
 
 
@@ -2920,8 +2971,12 @@ addDiscordGuildData discordUserId data guild =
                     channel.id
                     (\maybe ->
                         case maybe of
-                            Just _ ->
-                                maybe
+                            Just existingChannel ->
+                                Just
+                                    { existingChannel
+                                        | position = DiscordSync.channelPosition channel existingChannel.position
+                                        , parentId = DiscordSync.channelParentId channel existingChannel.parentId
+                                    }
 
                             Nothing ->
                                 DiscordSync.addDiscordChannel channel
@@ -2929,6 +2984,17 @@ addDiscordGuildData discordUserId data guild =
                     channels
             )
             guild.channels
+            data.channels
+    , categories =
+        List.foldl
+            (\channel categories ->
+                if channel.type_ == Discord.GuildCategory then
+                    DiscordSync.updateCategory channel categories
+
+                else
+                    categories
+            )
+            guild.categories
             data.channels
     , membersAndOwner =
         MembersAndOwner.addMember discordUserId { joinedAt = Nothing, roles = SeqSet.empty } guild.membersAndOwner
@@ -3155,6 +3221,13 @@ maxWebsocketCloseEvents =
 maxConnectionsPerSession : Int
 maxConnectionsPerSession =
     5
+
+
+{-| More than anyone is a member of, so that a user can't fill their account with junk.
+-}
+maxGuildOrderLength : Int
+maxGuildOrderLength =
+    1000
 
 
 {-| Lamdera.onDisconnect doesn't always fire, which leaves connections behind that will never go
@@ -7164,6 +7237,22 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                             )
                         )
 
+                Local_SetDeletedMessageVisibility deletedMessageVisibility ->
+                    BackendExtra.asUser
+                        model
+                        sessionId
+                        (\session user ->
+                            ( { model
+                                | users =
+                                    NonemptyDict.insert
+                                        session.userId
+                                        (User.setDeletedMessageVisibility deletedMessageVisibility user)
+                                        model.users
+                              }
+                            , Lamdera.sendToFrontend clientId (LocalChangeResponse changeId localMsg)
+                            )
+                        )
+
                 Local_ScheduleAccountDeletion _ ->
                     BackendExtra.asUser
                         model
@@ -8354,6 +8443,33 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 session
                                 dmChannelId
                                 dmChannel
+                        )
+
+                Local_SetGuildOrder guildOrder ->
+                    BackendExtra.asUser
+                        model
+                        sessionId
+                        (\session user ->
+                            let
+                                guildOrder2 : List AnyGuildId
+                                guildOrder2 =
+                                    SeqSet.fromList guildOrder |> SeqSet.toList |> List.take maxGuildOrderLength
+                            in
+                            ( { model
+                                | users =
+                                    NonemptyDict.insert session.userId { user | guildOrder = guildOrder2 } model.users
+                              }
+                            , Command.batch
+                                [ LocalChangeResponse changeId (Local_SetGuildOrder guildOrder2)
+                                    |> Lamdera.sendToFrontend clientId
+                                , Broadcast.toUser
+                                    (Just clientId)
+                                    Nothing
+                                    session.userId
+                                    (Server_SetGuildOrder guildOrder2 |> ServerChange)
+                                    model
+                                ]
+                            )
                         )
 
                 Local_SetE2eeRisksAccepted isAccepted ->

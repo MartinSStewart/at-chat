@@ -1778,6 +1778,7 @@ discordGuildToFrontend requestMessagesFor linkedDiscordUsers guildId guild =
     { name = guild.name
     , icon = guild.icon
     , channels = channels
+    , categories = LocalState.discordCategoriesInUse channels guild.categories
     , membersAndOwner = guild.membersAndOwner
     , stickers = guild.stickers
     , customEmojis = guild.customEmojis
@@ -3444,6 +3445,9 @@ backendMsgLog msg =
         GotTimeForDiscordForumPostRenamed _ _ ->
             BackendMsgLog_GotTimeForDiscordForumPostRenamed
 
+        GotTimeForDiscordGuildBan _ _ ->
+            BackendMsgLog_GotTimeForDiscordGuildBan
+
         GotGuildMessageEmbed _ _ _ _ ->
             BackendMsgLog_GotGuildMessageEmbed
 
@@ -3693,6 +3697,9 @@ toBackendLog toBackend =
                 Local_SetEmbedVisibility _ ->
                     ToBackendLog_Local_SetEmbedVisibility
 
+                Local_SetDeletedMessageVisibility _ ->
+                    ToBackendLog_Local_SetDeletedMessageVisibility
+
                 Local_ScheduleAccountDeletion _ ->
                     ToBackendLog_Local_ScheduleAccountDeletion
 
@@ -3800,6 +3807,9 @@ toBackendLog toBackend =
 
                 Local_SetE2eeRisksAccepted _ ->
                     ToBackendLog_Local_SetE2eeRisksAccepted
+
+                Local_SetGuildOrder _ ->
+                    ToBackendLog_Local_SetGuildOrder
 
                 Local_AcceptE2ee _ _ _ ->
                     ToBackendLog_Local_AcceptE2ee

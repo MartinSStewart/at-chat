@@ -20,6 +20,7 @@ module Icons exposing
     , document
     , dotDotDot
     , download
+    , dragHandle
     , expandContainer
     , gear
     , github
@@ -472,6 +473,26 @@ dotDotDot =
             ]
             []
         ]
+
+
+dragHandle : Html msg
+dragHandle =
+    Svg.svg
+        [ Svg.Attributes.viewBox "0 0 24 24"
+        , Svg.Attributes.fill "currentColor"
+        , Svg.Attributes.width "24"
+        ]
+        (List.map
+            (\( cx, cy ) ->
+                Svg.circle
+                    [ Svg.Attributes.cx (String.fromInt cx)
+                    , Svg.Attributes.cy (String.fromInt cy)
+                    , Svg.Attributes.r "1.75"
+                    ]
+                    []
+            )
+            [ ( 9, 6 ), ( 15, 6 ), ( 9, 12 ), ( 15, 12 ), ( 9, 18 ), ( 15, 18 ) ]
+        )
 
 
 addApp : Html msg

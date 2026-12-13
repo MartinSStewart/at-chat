@@ -202,6 +202,7 @@ discordGuildWithChannels channelIds =
     { name = discordGuildName
     , icon = Nothing
     , channels = List.map (\channelId -> ( discordId channelId, discordChannel )) channelIds |> SeqDict.fromList
+    , categories = SeqDict.empty
     , membersAndOwner = MembersAndOwner.init SeqDict.empty (discordId 0)
     , stickers = SeqSet.empty
     , customEmojis = SeqSet.empty
@@ -221,6 +222,8 @@ discordChannel =
     , threads = SeqDict.empty
     , dateDividerDrawings = SeqDict.empty
     , permissionOverwrites = []
+    , position = 0
+    , parentId = Nothing
     }
 
 

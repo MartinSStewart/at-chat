@@ -74,6 +74,7 @@ type BackendMsgLog
     | BackendMsgLog_GotDiscordDmChannelMessages
     | BackendMsgLog_GotTimeForFailedToParseDiscordWebsocket
     | BackendMsgLog_GotTimeForDiscordForumPostRenamed
+    | BackendMsgLog_GotTimeForDiscordGuildBan
     | BackendMsgLog_GotGuildMessageEmbed
     | BackendMsgLog_GotDmMessageEmbed
     | BackendMsgLog_DiscordGotGuildMessageEmbed
@@ -292,6 +293,9 @@ backendMsgLogToString log =
 
         BackendMsgLog_GotTimeForDiscordForumPostRenamed ->
             "GotTimeForDiscordForumPostRenamed"
+
+        BackendMsgLog_GotTimeForDiscordGuildBan ->
+            "GotTimeForDiscordGuildBan"
 
         BackendMsgLog_GotGuildMessageEmbed ->
             "GotGuildMessageEmbed"

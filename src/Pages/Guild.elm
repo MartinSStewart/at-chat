@@ -86,7 +86,7 @@ import Json.Decode
 import LinkedAndOtherDiscordUsers
 import List.Extra
 import List.Nonempty exposing (Nonempty)
-import LocalState exposing (DiscordFrontendChannel, DiscordFrontendGuild, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
+import LocalState exposing (DiscordCategory, DiscordChannelGroups, DiscordFrontendChannel, DiscordFrontendGuild, FrontendChannel, FrontendGuild, LocalState, SlackFrontendChannel, SlackFrontendDmChannel, SlackFrontendWorkspace)
 import Maybe.Extra
 import MembersAndOwner exposing (IsMember(..), MembersAndOwner)
 import Message exposing (CallRecording, GameType(..), Message(..), MessageContent, RepliedTo(..), UserTextMessageDrawings)
@@ -127,7 +127,7 @@ import Ui.Keyed
 import Ui.Lazy
 import Ui.Prose
 import Ui.Table
-import User exposing (EmbedVisibility(..), FrontendCurrentUser, FrontendUser, LocalUser, NotificationLevel(..))
+import User exposing (DeletedMessageVisibility(..), EmbedVisibility(..), FrontendCurrentUser, FrontendUser, LocalUser, NotificationLevel(..))
 import UserColor exposing (UserColor)
 import UserSession exposing (ChannelHeaderTab(..), DiscordFrontendUser, PreviouslyLastViewedMessage(..), Viewing(..))
 import VisibleMessages exposing (VisibleMessages)
@@ -3533,7 +3533,7 @@ discordMemberLabel isMobile localUser currentUserId userId =
         ]
         (case User.getDiscordUser userId localUser of
             Just user ->
-                [ User.discordProfileImage userId user.icon, Ui.text (PersonName.toString user.name) ]
+                [ User.discordProfileImage user.color userId user.icon, Ui.text (PersonName.toString user.name) ]
 
             Nothing ->
                 []
@@ -4667,178 +4667,182 @@ conversationViewHelper lastViewedIndex guildOrDmIdNoThread maybeUrlMessageId cha
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case isEditing of
-                            Just edit ->
-                                if MyUi.isMobile model then
-                                    -- On mobile, we show the editor at the bottom instead
-                                    messageView
-                                        model.time
-                                        isMobile
-                                        containerWidth
-                                        False
-                                        revealedSpoilers
-                                        highlight
-                                        messageHover2
-                                        otherUserIsEditing
-                                        local.localUser.session.userId
-                                        (User.allUsers local.localUser)
-                                        channels
-                                        local.localUser
-                                        maybeRepliedTo2
-                                        (SeqDict.get threadId channel.threads)
-                                        messageId
-                                        message
-                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                else
-                                    let
-                                        allUsers =
-                                            User.allUsers local.localUser
-
-                                        channelMentions : SeqDict ( Id ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
-                                        channelMentions =
-                                            LocalState.guildChannelMentions local.localUser channels
-
-                                        editRichText : Maybe (Nonempty (RichText (Id UserId) (Id ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString edit.text of
-                                                Just nonempty ->
-                                                    RichText.fromNonemptyString local.localUser.timezone allUsers channelMentions nonempty |> Just
-
-                                                Nothing ->
-                                                    Nothing
-
-                                        charsLeft =
-                                            RichText.maxLength - String.length edit.text
-                                    in
-                                    messageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadRoute2
-                                        message
-                                        maybeRepliedTo2
-                                        (SeqDict.get threadId channel.threads)
-                                        revealedSpoilers
-                                        charsLeft
-                                        edit
-                                        editRichText
-                                        loggedIn
-                                        local.localUser.decryptedMessages
-                                        local.localUser.session.userId
-                                        allUsers
-                                        channelMentions
-                                        local
-
-                            Nothing ->
-                                case SeqDict.get threadId channel.threads of
-                                    Nothing ->
-                                        case ( maybeRepliedTo2, Message.mentionsChannel message || repliedToMentionsChannel maybeRepliedTo2 ) of
-                                            ( Nothing, False ) ->
-                                                Ui.Lazy.lazy5
-                                                    messageViewNotThreadStarter
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    local.localUser
-                                                    index
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            ( Nothing, True ) ->
-                                                Ui.Lazy.lazy6
-                                                    messageViewNotThreadStarterWithChannelMention
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    local.localUser
-                                                    index
-                                                    message
-                                                    channels
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            ( Just (RepliedToView_Message replyMessageIndex repliedToMessage), False ) ->
-                                                Ui.Lazy.lazy6
-                                                    messageViewNotThreadStarterWithReply
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    local.localUser
-                                                    (encodeMessageIndex index replyMessageIndex)
-                                                    message
-                                                    repliedToMessage
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            _ ->
-                                                messageView
-                                                    model.time
-                                                    isMobile
-                                                    containerWidth
-                                                    False
-                                                    revealedSpoilers
-                                                    highlight
-                                                    messageHover2
-                                                    otherUserIsEditing
-                                                    local.localUser.session.userId
-                                                    (User.allUsers local.localUser)
-                                                    channels
-                                                    local.localUser
-                                                    maybeRepliedTo2
-                                                    Nothing
-                                                    messageId
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                    Just thread ->
-                                        case ( maybeRepliedTo2, Message.mentionsChannel message || lastThreadMessageMentionsChannel thread ) of
-                                            ( Nothing, False ) ->
-                                                Ui.Lazy.lazy6
-                                                    messageViewThreadStarter
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    local.localUser
-                                                    index
-                                                    thread
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            _ ->
-                                                messageView
-                                                    model.time
-                                                    isMobile
-                                                    containerWidth
-                                                    False
-                                                    revealedSpoilers
-                                                    highlight
-                                                    messageHover2
-                                                    otherUserIsEditing
-                                                    local.localUser.session.userId
-                                                    (User.allUsers local.localUser)
-                                                    channels
-                                                    local.localUser
-                                                    maybeRepliedTo2
-                                                    (Just thread)
-                                                    messageId
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        |> (\keyedMessage ->
-                                keyedMessage
-                                    :: List.map
-                                        (Tuple.mapSecond (Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                                        (newMessageLine
-                                            (User.userColor local.localUser)
-                                            isSelectingAnchor
-                                            channel.dateDividerDrawings
-                                            maybeLastDate
-                                            date
-                                            lastViewedIndex
-                                            index
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case isEditing of
+                                Just edit ->
+                                    if MyUi.isMobile model then
+                                        -- On mobile, we show the editor at the bottom instead
+                                        messageView
+                                            model.time
+                                            isMobile
+                                            containerWidth
+                                            False
+                                            revealedSpoilers
+                                            highlight
+                                            messageHover2
+                                            otherUserIsEditing
+                                            local.localUser.session.userId
+                                            (User.allUsers local.localUser)
+                                            channels
+                                            local.localUser
+                                            maybeRepliedTo2
+                                            (SeqDict.get threadId channel.threads)
                                             messageId
-                                        )
-                                    ++ list
-                           )
-                    )
+                                            message
+                                            |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                    else
+                                        let
+                                            allUsers =
+                                                User.allUsers local.localUser
+
+                                            channelMentions : SeqDict ( Id ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
+                                            channelMentions =
+                                                LocalState.guildChannelMentions local.localUser channels
+
+                                            editRichText : Maybe (Nonempty (RichText (Id UserId) (Id ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString edit.text of
+                                                    Just nonempty ->
+                                                        RichText.fromNonemptyString local.localUser.timezone allUsers channelMentions nonempty |> Just
+
+                                                    Nothing ->
+                                                        Nothing
+
+                                            charsLeft =
+                                                RichText.maxLength - String.length edit.text
+                                        in
+                                        messageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadRoute2
+                                            message
+                                            maybeRepliedTo2
+                                            (SeqDict.get threadId channel.threads)
+                                            revealedSpoilers
+                                            charsLeft
+                                            edit
+                                            editRichText
+                                            loggedIn
+                                            local.localUser.decryptedMessages
+                                            local.localUser.session.userId
+                                            allUsers
+                                            channelMentions
+                                            local
+
+                                Nothing ->
+                                    case SeqDict.get threadId channel.threads of
+                                        Nothing ->
+                                            case ( maybeRepliedTo2, Message.mentionsChannel message || repliedToMentionsChannel maybeRepliedTo2 ) of
+                                                ( Nothing, False ) ->
+                                                    Ui.Lazy.lazy5
+                                                        messageViewNotThreadStarter
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        local.localUser
+                                                        index
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                ( Nothing, True ) ->
+                                                    Ui.Lazy.lazy6
+                                                        messageViewNotThreadStarterWithChannelMention
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        local.localUser
+                                                        index
+                                                        message
+                                                        channels
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                ( Just (RepliedToView_Message replyMessageIndex repliedToMessage), False ) ->
+                                                    Ui.Lazy.lazy6
+                                                        messageViewNotThreadStarterWithReply
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        local.localUser
+                                                        (encodeMessageIndex index replyMessageIndex)
+                                                        message
+                                                        repliedToMessage
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                _ ->
+                                                    messageView
+                                                        model.time
+                                                        isMobile
+                                                        containerWidth
+                                                        False
+                                                        revealedSpoilers
+                                                        highlight
+                                                        messageHover2
+                                                        otherUserIsEditing
+                                                        local.localUser.session.userId
+                                                        (User.allUsers local.localUser)
+                                                        channels
+                                                        local.localUser
+                                                        maybeRepliedTo2
+                                                        Nothing
+                                                        messageId
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                        Just thread ->
+                                            case ( maybeRepliedTo2, Message.mentionsChannel message || lastThreadMessageMentionsChannel thread ) of
+                                                ( Nothing, False ) ->
+                                                    Ui.Lazy.lazy6
+                                                        messageViewThreadStarter
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        local.localUser
+                                                        index
+                                                        thread
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                _ ->
+                                                    messageView
+                                                        model.time
+                                                        isMobile
+                                                        containerWidth
+                                                        False
+                                                        revealedSpoilers
+                                                        highlight
+                                                        messageHover2
+                                                        otherUserIsEditing
+                                                        local.localUser.session.userId
+                                                        (User.allUsers local.localUser)
+                                                        channels
+                                                        local.localUser
+                                                        maybeRepliedTo2
+                                                        (Just thread)
+                                                        messageId
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                          )
+                            |> (\keyedMessage ->
+                                    keyedMessage
+                                        :: List.map
+                                            (Tuple.mapSecond (Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                            (newMessageLine
+                                                (User.userColor local.localUser)
+                                                isSelectingAnchor
+                                                channel.dateDividerDrawings
+                                                maybeLastDate
+                                                date
+                                                lastViewedIndex
+                                                index
+                                                messageId
+                                            )
+                                        ++ list
+                               )
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
@@ -5057,191 +5061,195 @@ discordConversationViewHelper lastViewedIndex currentDiscordUserId guildOrDmIdNo
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case isEditing of
-                            Just edit ->
-                                let
-                                    channels : SeqDict ( Discord.Id Discord.ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
-                                    channels =
-                                        LocalState.discordChannelMentions guildOrDmIdNoThread local
-                                in
-                                if MyUi.isMobile model then
-                                    -- On mobile, we show the editor at the bottom instead
-                                    discordMessageView
-                                        model.time
-                                        isMobile
-                                        containerWidth
-                                        False
-                                        revealedSpoilers
-                                        highlight
-                                        messageHover2
-                                        currentDiscordUserId
-                                        (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
-                                        channels
-                                        local.localUser
-                                        maybeRepliedTo2
-                                        (SeqDict.get threadId channel.threads)
-                                        messageId
-                                        message
-                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member threadId channel.threads) then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                else
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case isEditing of
+                                Just edit ->
                                     let
-                                        allUsers =
-                                            LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers
-
-                                        editRichText : Maybe (Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString edit.text of
-                                                Just nonempty ->
-                                                    RichText.fromNonemptyString local.localUser.timezone allUsers channels nonempty |> Just
-
-                                                Nothing ->
-                                                    Nothing
+                                        channels : SeqDict ( Discord.Id Discord.ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
+                                        channels =
+                                            LocalState.discordChannelMentions guildOrDmIdNoThread local
                                     in
-                                    messageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadRoute2
-                                        message
-                                        maybeRepliedTo2
-                                        (SeqDict.get threadId channel.threads)
-                                        revealedSpoilers
-                                        (RichText.discordCharsLeft OneToOne.empty editRichText)
-                                        edit
-                                        editRichText
-                                        loggedIn
-                                        SeqDict.empty
-                                        currentDiscordUserId
-                                        allUsers
-                                        channels
-                                        local
-
-                            Nothing ->
-                                case SeqDict.get threadId channel.threads of
-                                    Nothing ->
-                                        case ( maybeRepliedTo2, Message.mentionsChannel message || repliedToMentionsChannel maybeRepliedTo2 ) of
-                                            ( Nothing, False ) ->
-                                                Ui.Lazy.lazy6
-                                                    discordMessageViewNotThreadStarter
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    currentDiscordUserId
-                                                    local.localUser
-                                                    index
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            ( Nothing, True ) ->
-                                                Ui.Lazy.lazy6
-                                                    discordMessageViewNotThreadStarterWithChannelMention
-                                                    (encodeDiscordMessageViewWithReply
-                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                        (encodeMessageIndex index (Id.fromInt 0))
-                                                    )
-                                                    revealedSpoilers
-                                                    currentDiscordUserId
-                                                    local.localUser
-                                                    message
-                                                    (case guildOrDmIdNoThread of
-                                                        DiscordGuildOrDmId_Guild { guildId } ->
-                                                            case SeqDict.get guildId local.discordGuilds of
-                                                                Just guild ->
-                                                                    guild.channels
-
-                                                                Nothing ->
-                                                                    SeqDict.empty
-
-                                                        DiscordGuildOrDmId_Dm _ ->
-                                                            SeqDict.empty
-                                                    )
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            ( Just (RepliedToView_Message replyMessageIndex repliedToMessage), False ) ->
-                                                Ui.Lazy.lazy6
-                                                    discordMessageViewNotThreadStarterWithReply
-                                                    (encodeDiscordMessageViewWithReply
-                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                        (encodeMessageIndex index replyMessageIndex)
-                                                    )
-                                                    revealedSpoilers
-                                                    currentDiscordUserId
-                                                    local.localUser
-                                                    message
-                                                    repliedToMessage
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            _ ->
-                                                discordMessageView
-                                                    model.time
-                                                    isMobile
-                                                    containerWidth
-                                                    False
-                                                    revealedSpoilers
-                                                    highlight
-                                                    messageHover2
-                                                    currentDiscordUserId
-                                                    (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
-                                                    (LocalState.discordChannelMentions guildOrDmIdNoThread local)
-                                                    local.localUser
-                                                    maybeRepliedTo2
-                                                    Nothing
-                                                    messageId
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                    Just thread ->
-                                        case ( maybeRepliedTo2, Message.mentionsChannel message || lastThreadMessageMentionsChannel thread ) of
-                                            ( Nothing, False ) ->
-                                                discordMessageViewThreadStarter
-                                                    (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                                    revealedSpoilers
-                                                    currentDiscordUserId
-                                                    local.localUser
-                                                    index
-                                                    thread
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                            _ ->
-                                                discordMessageView
-                                                    model.time
-                                                    isMobile
-                                                    containerWidth
-                                                    False
-                                                    revealedSpoilers
-                                                    highlight
-                                                    messageHover2
-                                                    currentDiscordUserId
-                                                    (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
-                                                    (LocalState.discordChannelMentions guildOrDmIdNoThread local)
-                                                    local.localUser
-                                                    maybeRepliedTo2
-                                                    (Just thread)
-                                                    messageId
-                                                    message
-                                                    |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        |> (\keyedMessage ->
-                                keyedMessage
-                                    :: List.map
-                                        (Tuple.mapSecond (Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                                        (newMessageLine
-                                            (User.discordUserColor local.localUser)
-                                            isSelectingAnchor
-                                            channel.dateDividerDrawings
-                                            maybeLastDate
-                                            date
-                                            lastViewedIndex
-                                            index
+                                    if MyUi.isMobile model then
+                                        -- On mobile, we show the editor at the bottom instead
+                                        discordMessageView
+                                            model.time
+                                            isMobile
+                                            containerWidth
+                                            False
+                                            revealedSpoilers
+                                            highlight
+                                            messageHover2
+                                            currentDiscordUserId
+                                            (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
+                                            channels
+                                            local.localUser
+                                            maybeRepliedTo2
+                                            (SeqDict.get threadId channel.threads)
                                             messageId
-                                        )
-                                    ++ list
-                           )
-                    )
+                                            message
+                                            |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                    else
+                                        let
+                                            allUsers =
+                                                LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers
+
+                                            editRichText : Maybe (Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString edit.text of
+                                                    Just nonempty ->
+                                                        RichText.fromNonemptyString local.localUser.timezone allUsers channels nonempty |> Just
+
+                                                    Nothing ->
+                                                        Nothing
+                                        in
+                                        messageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadRoute2
+                                            message
+                                            maybeRepliedTo2
+                                            (SeqDict.get threadId channel.threads)
+                                            revealedSpoilers
+                                            (RichText.discordCharsLeft OneToOne.empty editRichText)
+                                            edit
+                                            editRichText
+                                            loggedIn
+                                            SeqDict.empty
+                                            currentDiscordUserId
+                                            allUsers
+                                            channels
+                                            local
+
+                                Nothing ->
+                                    case SeqDict.get threadId channel.threads of
+                                        Nothing ->
+                                            case ( maybeRepliedTo2, Message.mentionsChannel message || repliedToMentionsChannel maybeRepliedTo2 ) of
+                                                ( Nothing, False ) ->
+                                                    Ui.Lazy.lazy6
+                                                        discordMessageViewNotThreadStarter
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        currentDiscordUserId
+                                                        local.localUser
+                                                        index
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                ( Nothing, True ) ->
+                                                    Ui.Lazy.lazy6
+                                                        discordMessageViewNotThreadStarterWithChannelMention
+                                                        (encodeDiscordMessageViewWithReply
+                                                            (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                            (encodeMessageIndex index (Id.fromInt 0))
+                                                        )
+                                                        revealedSpoilers
+                                                        currentDiscordUserId
+                                                        local.localUser
+                                                        message
+                                                        (case guildOrDmIdNoThread of
+                                                            DiscordGuildOrDmId_Guild { guildId } ->
+                                                                case SeqDict.get guildId local.discordGuilds of
+                                                                    Just guild ->
+                                                                        guild.channels
+
+                                                                    Nothing ->
+                                                                        SeqDict.empty
+
+                                                            DiscordGuildOrDmId_Dm _ ->
+                                                                SeqDict.empty
+                                                        )
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                ( Just (RepliedToView_Message replyMessageIndex repliedToMessage), False ) ->
+                                                    Ui.Lazy.lazy6
+                                                        discordMessageViewNotThreadStarterWithReply
+                                                        (encodeDiscordMessageViewWithReply
+                                                            (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                            (encodeMessageIndex index replyMessageIndex)
+                                                        )
+                                                        revealedSpoilers
+                                                        currentDiscordUserId
+                                                        local.localUser
+                                                        message
+                                                        repliedToMessage
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                _ ->
+                                                    discordMessageView
+                                                        model.time
+                                                        isMobile
+                                                        containerWidth
+                                                        False
+                                                        revealedSpoilers
+                                                        highlight
+                                                        messageHover2
+                                                        currentDiscordUserId
+                                                        (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
+                                                        (LocalState.discordChannelMentions guildOrDmIdNoThread local)
+                                                        local.localUser
+                                                        maybeRepliedTo2
+                                                        Nothing
+                                                        messageId
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                        Just thread ->
+                                            case ( maybeRepliedTo2, Message.mentionsChannel message || lastThreadMessageMentionsChannel thread ) of
+                                                ( Nothing, False ) ->
+                                                    discordMessageViewThreadStarter
+                                                        (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                        revealedSpoilers
+                                                        currentDiscordUserId
+                                                        local.localUser
+                                                        index
+                                                        thread
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                                _ ->
+                                                    discordMessageView
+                                                        model.time
+                                                        isMobile
+                                                        containerWidth
+                                                        False
+                                                        revealedSpoilers
+                                                        highlight
+                                                        messageHover2
+                                                        currentDiscordUserId
+                                                        (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
+                                                        (LocalState.discordChannelMentions guildOrDmIdNoThread local)
+                                                        local.localUser
+                                                        maybeRepliedTo2
+                                                        (Just thread)
+                                                        messageId
+                                                        message
+                                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                          )
+                            |> (\keyedMessage ->
+                                    keyedMessage
+                                        :: List.map
+                                            (Tuple.mapSecond (Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                            (newMessageLine
+                                                (User.discordUserColor local.localUser)
+                                                isSelectingAnchor
+                                                channel.dateDividerDrawings
+                                                maybeLastDate
+                                                date
+                                                lastViewedIndex
+                                                index
+                                                messageId
+                                            )
+                                        ++ list
+                               )
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
@@ -5267,16 +5275,7 @@ newMessageLine drawingUserColor isSelectingAnchor dateDividerDrawings maybeLastD
         Just lastDate ->
             case ( lastViewedIndex == messageId, date == lastDate ) of
                 ( True, True ) ->
-                    [ ( "n" ++ String.fromInt index
-                      , Ui.el
-                            ([ Ui.borderWith { left = 0, right = 0, top = 1, bottom = 0 }
-                             , Ui.borderColor MyUi.alertColor
-                             ]
-                                ++ newContentLabel
-                            )
-                            Ui.none
-                      )
-                    ]
+                    [ unreadLine index ]
 
                 ( False, False ) ->
                     [ ( "n" ++ String.fromInt index
@@ -5317,6 +5316,37 @@ newMessageLine drawingUserColor isSelectingAnchor dateDividerDrawings maybeLastD
 
         Nothing ->
             []
+
+
+{-| Deleted messages aren't drawn, but when one is the last message the reader saw, the
+unread divider still goes where it would have been. The dates on either side of it are
+compared by the messages around it, so no date divider is needed here.
+-}
+hiddenMessageUnreadLine : Maybe Date -> Id messageId -> Int -> Id messageId -> List ( String, Element msg )
+hiddenMessageUnreadLine maybeNewerDate lastViewedIndex index messageId =
+    case maybeNewerDate of
+        Just _ ->
+            if lastViewedIndex == messageId then
+                [ unreadLine index ]
+
+            else
+                []
+
+        Nothing ->
+            []
+
+
+unreadLine : Int -> ( String, Element msg )
+unreadLine index =
+    ( "n" ++ String.fromInt index
+    , Ui.el
+        ([ Ui.borderWith { left = 0, right = 0, top = 1, bottom = 0 }
+         , Ui.borderColor MyUi.alertColor
+         ]
+            ++ newContentLabel
+        )
+        Ui.none
+    )
 
 
 {-| The divider is drawn underneath the last message the reader had already seen, so a
@@ -5464,76 +5494,16 @@ threadConversationViewHelper lastViewedIndex guildOrDmIdNoThread threadId maybeU
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case isEditing of
-                            Just editing ->
-                                if MyUi.isMobile model then
-                                    -- On mobile, we show the editor at the bottom instead
-                                    threadMessageView
-                                        model.time
-                                        isMobile
-                                        containerWidth
-                                        revealedSpoilers
-                                        highlight
-                                        messageHover2
-                                        otherUserIsEditing
-                                        (User.allUsers local.localUser)
-                                        channels
-                                        local.localUser.session.userId
-                                        local.localUser
-                                        maybeRepliedTo2
-                                        messageId
-                                        message
-                                        |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                else
-                                    let
-                                        allUsers =
-                                            User.allUsers local.localUser
-
-                                        editRichText : Maybe (Nonempty (RichText (Id UserId) (Id ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString editing.text of
-                                                Just text ->
-                                                    Just (RichText.fromNonemptyString local.localUser.timezone allUsers channels text)
-
-                                                Nothing ->
-                                                    Nothing
-                                    in
-                                    threadMessageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadId
-                                        (Id.fromInt index)
-                                        message
-                                        maybeRepliedTo2
-                                        revealedSpoilers
-                                        (RichText.maxLength - String.length editing.text)
-                                        editing
-                                        editRichText
-                                        loggedIn
-                                        local.localUser.decryptedMessages
-                                        local.localUser.session.userId
-                                        allUsers
-                                        channels
-                                        local
-
-                            Nothing ->
-                                case ( maybeRepliedTo2, Message.mentionsChannel message ) of
-                                    ( Nothing, False ) ->
-                                        Ui.Lazy.lazy5
-                                            threadMessageViewLazy
-                                            (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                            revealedSpoilers
-                                            local.localUser
-                                            index
-                                            message
-                                            |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                    _ ->
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case isEditing of
+                                Just editing ->
+                                    if MyUi.isMobile model then
+                                        -- On mobile, we show the editor at the bottom instead
                                         threadMessageView
                                             model.time
                                             isMobile
@@ -5550,21 +5520,85 @@ threadConversationViewHelper lastViewedIndex guildOrDmIdNoThread threadId maybeU
                                             messageId
                                             message
                                             |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        :: List.map
-                            (Tuple.mapSecond (Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                            (newMessageLine
-                                (User.userColor local.localUser)
-                                isSelectingAnchor
-                                thread.dateDividerDrawings
-                                maybeLastDate
-                                date
-                                lastViewedIndex
-                                index
-                                messageId
-                            )
-                        ++ list
-                    )
+
+                                    else
+                                        let
+                                            allUsers =
+                                                User.allUsers local.localUser
+
+                                            editRichText : Maybe (Nonempty (RichText (Id UserId) (Id ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString editing.text of
+                                                    Just text ->
+                                                        Just (RichText.fromNonemptyString local.localUser.timezone allUsers channels text)
+
+                                                    Nothing ->
+                                                        Nothing
+                                        in
+                                        threadMessageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadId
+                                            (Id.fromInt index)
+                                            message
+                                            maybeRepliedTo2
+                                            revealedSpoilers
+                                            (RichText.maxLength - String.length editing.text)
+                                            editing
+                                            editRichText
+                                            loggedIn
+                                            local.localUser.decryptedMessages
+                                            local.localUser.session.userId
+                                            allUsers
+                                            channels
+                                            local
+
+                                Nothing ->
+                                    case ( maybeRepliedTo2, Message.mentionsChannel message ) of
+                                        ( Nothing, False ) ->
+                                            Ui.Lazy.lazy5
+                                                threadMessageViewLazy
+                                                (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                revealedSpoilers
+                                                local.localUser
+                                                index
+                                                message
+                                                |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                        _ ->
+                                            threadMessageView
+                                                model.time
+                                                isMobile
+                                                containerWidth
+                                                revealedSpoilers
+                                                highlight
+                                                messageHover2
+                                                otherUserIsEditing
+                                                (User.allUsers local.localUser)
+                                                channels
+                                                local.localUser.session.userId
+                                                local.localUser
+                                                maybeRepliedTo2
+                                                messageId
+                                                message
+                                                |> Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                          )
+                            :: List.map
+                                (Tuple.mapSecond (Ui.map (MessageViewMsg (GuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                (newMessageLine
+                                    (User.userColor local.localUser)
+                                    isSelectingAnchor
+                                    thread.dateDividerDrawings
+                                    maybeLastDate
+                                    date
+                                    lastViewedIndex
+                                    index
+                                    messageId
+                                )
+                            ++ list
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
@@ -5693,76 +5727,16 @@ discordThreadConversationViewHelper lastViewedIndex currentDiscordUserId guildOr
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case isEditing of
-                            Just editing ->
-                                if MyUi.isMobile model then
-                                    -- On mobile, we show the editor at the bottom instead
-                                    discordThreadMessageView
-                                        model.time
-                                        isMobile
-                                        containerWidth
-                                        revealedSpoilers
-                                        highlight
-                                        messageHover2
-                                        (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
-                                        channels
-                                        currentDiscordUserId
-                                        local.localUser
-                                        maybeRepliedTo2
-                                        messageId
-                                        message
-                                        |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                else
-                                    let
-                                        allUsers =
-                                            LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers
-
-                                        editRichText : Maybe (Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString editing.text of
-                                                Just text ->
-                                                    Just (RichText.fromNonemptyString local.localUser.timezone allUsers channels text)
-
-                                                Nothing ->
-                                                    Nothing
-                                    in
-                                    threadMessageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadId
-                                        (Id.fromInt index)
-                                        message
-                                        maybeRepliedTo2
-                                        revealedSpoilers
-                                        (RichText.discordCharsLeft OneToOne.empty editRichText)
-                                        editing
-                                        editRichText
-                                        loggedIn
-                                        SeqDict.empty
-                                        currentDiscordUserId
-                                        allUsers
-                                        channels
-                                        local
-
-                            Nothing ->
-                                case ( maybeRepliedTo2, Message.mentionsChannel message ) of
-                                    ( Nothing, False ) ->
-                                        Ui.Lazy.lazy6
-                                            discordThreadMessageViewLazy
-                                            (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
-                                            revealedSpoilers
-                                            currentDiscordUserId
-                                            local.localUser
-                                            index
-                                            message
-                                            |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                                    _ ->
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case isEditing of
+                                Just editing ->
+                                    if MyUi.isMobile model then
+                                        -- On mobile, we show the editor at the bottom instead
                                         discordThreadMessageView
                                             model.time
                                             isMobile
@@ -5778,21 +5752,85 @@ discordThreadConversationViewHelper lastViewedIndex currentDiscordUserId guildOr
                                             messageId
                                             message
                                             |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        :: List.map
-                            (Tuple.mapSecond (Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                            (newMessageLine
-                                (User.discordUserColor local.localUser)
-                                isSelectingAnchor
-                                thread.dateDividerDrawings
-                                maybeLastDate
-                                date
-                                lastViewedIndex
-                                index
-                                messageId
-                            )
-                        ++ list
-                    )
+
+                                    else
+                                        let
+                                            allUsers =
+                                                LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers
+
+                                            editRichText : Maybe (Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString editing.text of
+                                                    Just text ->
+                                                        Just (RichText.fromNonemptyString local.localUser.timezone allUsers channels text)
+
+                                                    Nothing ->
+                                                        Nothing
+                                        in
+                                        threadMessageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadId
+                                            (Id.fromInt index)
+                                            message
+                                            maybeRepliedTo2
+                                            revealedSpoilers
+                                            (RichText.discordCharsLeft OneToOne.empty editRichText)
+                                            editing
+                                            editRichText
+                                            loggedIn
+                                            SeqDict.empty
+                                            currentDiscordUserId
+                                            allUsers
+                                            channels
+                                            local
+
+                                Nothing ->
+                                    case ( maybeRepliedTo2, Message.mentionsChannel message ) of
+                                        ( Nothing, False ) ->
+                                            Ui.Lazy.lazy6
+                                                discordThreadMessageViewLazy
+                                                (encodeMessageView isMobile messageHover2 containerWidth otherUserIsEditing highlight model.time)
+                                                revealedSpoilers
+                                                currentDiscordUserId
+                                                local.localUser
+                                                index
+                                                message
+                                                |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                        _ ->
+                                            discordThreadMessageView
+                                                model.time
+                                                isMobile
+                                                containerWidth
+                                                revealedSpoilers
+                                                highlight
+                                                messageHover2
+                                                (LinkedAndOtherDiscordUsers.allDiscordUsers local.localUser.discordUsers)
+                                                channels
+                                                currentDiscordUserId
+                                                local.localUser
+                                                maybeRepliedTo2
+                                                messageId
+                                                message
+                                                |> Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+                          )
+                            :: List.map
+                                (Tuple.mapSecond (Ui.map (MessageViewMsg (DiscordGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                (newMessageLine
+                                    (User.discordUserColor local.localUser)
+                                    isSelectingAnchor
+                                    thread.dateDividerDrawings
+                                    maybeLastDate
+                                    date
+                                    lastViewedIndex
+                                    index
+                                    messageId
+                                )
+                            ++ list
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
@@ -9600,10 +9638,10 @@ discordUserTextMessageContent time spoilerHtmlId containerWidth isMobile maybeRe
             []
             [ (case SeqDict.get message2.createdBy allUsers of
                 Just user ->
-                    User.discordProfileImage message2.createdBy user.icon
+                    User.discordProfileImage user.color message2.createdBy user.icon
 
                 Nothing ->
-                    User.discordProfileImage message2.createdBy Nothing
+                    User.discordProfileImage RichText.defaultColor message2.createdBy Nothing
               )
                 |> Ui.el
                     (Drawing.anchorHighlight
@@ -11089,6 +11127,63 @@ discordChannelColumn isMobile time localUser routeData guild canScroll2 =
         directMentions : Maybe (NonemptyDict ( Discord.Id Discord.ChannelId, ThreadRoute ) OneOrGreater)
         directMentions =
             SeqDict.get routeData.guildId localUser.user.discordDirectMentions
+
+        groups : DiscordChannelGroups DiscordFrontendChannel
+        groups =
+            LocalState.discordChannelsInDiscordOrder guild
+
+        channelRowAndThreads : ( Discord.Id Discord.ChannelId, DiscordFrontendChannel ) -> Element FrontendMsg_
+        channelRowAndThreads ( channelId, channel ) =
+            let
+                channelMuted : IsMuted
+                channelMuted =
+                    MuteSettings.isDiscordChannelMuted
+                        localUser.user.muteSettings
+                        routeData.guildId
+                        channelId
+                        NoThread
+
+                hasNotifications : ChannelNotificationType
+                hasNotifications =
+                    GuildColumn.channelOrThreadHasNotifications
+                        channelMuted
+                        directMentions
+                        (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
+                        channelId
+                        NoThread
+                        (SeqDict.get (DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })) localUser.user.lastViewedMessage)
+                        channel
+            in
+            Ui.column
+                []
+                [ discordChannelColumnRow
+                    isMobile
+                    channelMuted
+                    hasNotifications
+                    routeData
+                    channelId
+                    channel
+                , discordChannelColumnThreads
+                    isMobile
+                    time
+                    routeData
+                    directMentions
+                    localUser
+                    channels
+                    channelId
+                    channel
+                    (case routeData.channelRoute of
+                        DiscordChannel_ChannelRoute channelIdB (ViewThreadWithFriends threadMessageIndex _ _) _ ->
+                            if channelIdB == channelId then
+                                SeqDict.insert threadMessageIndex Thread.discordFrontendInit channel.threads
+
+                            else
+                                channel.threads
+
+                        _ ->
+                            channel.threads
+                    )
+                ]
     in
     channelColumnContainer
         localUser.safeAreaInsetTop
@@ -11118,84 +11213,10 @@ discordChannelColumn isMobile time localUser routeData guild canScroll2 =
             , Ui.attrIf isMobile (Ui.height Ui.fill)
             , MyUi.bounceScroll isMobile
             ]
-            (SeqDict.toList guild.channels
-                |> List.map
-                    (\( channelId, channel ) ->
-                        let
-                            channelMuted : IsMuted
-                            channelMuted =
-                                MuteSettings.isDiscordChannelMuted
-                                    localUser.user.muteSettings
-                                    routeData.guildId
-                                    channelId
-                                    NoThread
-
-                            hasNotifications : ChannelNotificationType
-                            hasNotifications =
-                                GuildColumn.channelOrThreadHasNotifications
-                                    channelMuted
-                                    directMentions
-                                    (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
-                                    channelId
-                                    NoThread
-                                    (SeqDict.get (DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })) localUser.user.lastViewedMessage)
-                                    channel
-
-                            threadNotifications : List ChannelNotificationType
-                            threadNotifications =
-                                SeqDict.toList channel.threads
-                                    |> List.map
-                                        (\( threadId, thread ) ->
-                                            GuildColumn.channelOrThreadHasNotifications
-                                                (MuteSettings.isDiscordChannelMuted localUser.user.muteSettings routeData.guildId channelId (ViewThread threadId))
-                                                directMentions
-                                                (SeqSet.member routeData.guildId localUser.user.discordNotifyOnAllMessages)
-                                                channelId
-                                                (ViewThread threadId)
-                                                (SeqDict.get
-                                                    ( DiscordGuildOrDmId (DiscordGuildOrDmId_Guild { currentUserId = routeData.currentDiscordUserId, guildId = routeData.guildId, channelId = channelId })
-                                                    , threadId
-                                                    )
-                                                    localUser.user.lastViewedThreadMessage
-                                                )
-                                                thread
-                                        )
-                        in
-                        ( channelSortName (hasNotifications :: threadNotifications) channel
-                        , Ui.column
-                            []
-                            [ discordChannelColumnRow
-                                isMobile
-                                channelMuted
-                                hasNotifications
-                                routeData
-                                channelId
-                                channel
-                            , discordChannelColumnThreads
-                                isMobile
-                                time
-                                routeData
-                                directMentions
-                                localUser
-                                channels
-                                channelId
-                                channel
-                                (case routeData.channelRoute of
-                                    DiscordChannel_ChannelRoute channelIdB (ViewThreadWithFriends threadMessageIndex _ _) _ ->
-                                        if channelIdB == channelId then
-                                            SeqDict.insert threadMessageIndex Thread.discordFrontendInit channel.threads
-
-                                        else
-                                            channel.threads
-
-                                    _ ->
-                                        channel.threads
-                                )
-                            ]
-                        )
-                    )
-                |> List.sortBy Tuple.first
-                |> List.map Tuple.second
+            (List.map channelRowAndThreads groups.uncategorized
+                ++ List.concatMap
+                    (\group -> discordCategoryHeading group.category :: List.map channelRowAndThreads group.channels)
+                    groups.categories
             )
         )
 
@@ -11664,6 +11685,20 @@ channelIsMuted isMuted =
 
         IsNotMuted ->
             Ui.none
+
+
+discordCategoryHeading : DiscordCategory -> Element msg
+discordCategoryHeading category =
+    Ui.el
+        [ Ui.paddingWith { left = 8, right = 8, top = 16, bottom = 4 }
+        , Ui.Font.size 12
+        , Ui.Font.weight 600
+        , Ui.Font.color MyUi.font3
+        , Ui.clipWithEllipsis
+        , MyUi.hoverText (ChannelName.toString category.name)
+        , MyUi.noShrinking
+        ]
+        (Ui.text (String.toUpper (ChannelName.toString category.name)))
 
 
 discordChannelColumnRow :
@@ -12468,7 +12503,7 @@ discordFriendLabel isMobile time isSelected dmChannelId channel localUser =
                                     [ GuildIcon.discordNotificationView 4 -3 notification
                                     , Ui.width Ui.shrink
                                     ]
-                                    (User.discordProfileImage currentUserId otherUser.icon)
+                                    (User.discordProfileImage otherUser.color currentUserId otherUser.icon)
                                 , Ui.column
                                     []
                                     [ Ui.el [ Ui.Font.bold ] (Ui.text (PersonName.toString otherUser.name))
@@ -12484,7 +12519,7 @@ discordFriendLabel isMobile time isSelected dmChannelId channel localUser =
                             (\userId ->
                                 case User.getDiscordUser userId localUser of
                                     Just user ->
-                                        Just ( userId, user.icon )
+                                        Just ( userId, user.color, user.icon )
 
                                     Nothing ->
                                         Nothing
@@ -13565,42 +13600,60 @@ slackThreadConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmId
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case maybeEditing of
-                            Just editing ->
-                                if editing.messageIndex == Id.changeType messageId && not isMobile then
-                                    let
-                                        editRichText : Maybe (Nonempty (RichText (Slack.Id Slack.UserId) (Slack.Id Slack.ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString editing.text of
-                                                Just nonempty ->
-                                                    RichText.fromNonemptyString local.localUser.timezone local.localUser.slackUsers channels nonempty |> Just
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                                Nothing ->
-                                                    Nothing
-                                    in
-                                    threadMessageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadId
-                                        messageId
-                                        message
-                                        Nothing
-                                        revealedSpoilers
-                                        (RichText.maxLength - String.length editing.text)
-                                        editing
-                                        editRichText
-                                        loggedIn
-                                        SeqDict.empty
-                                        currentSlackUserId
-                                        local.localUser.slackUsers
-                                        channels
-                                        local
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case maybeEditing of
+                                Just editing ->
+                                    if editing.messageIndex == Id.changeType messageId && not isMobile then
+                                        let
+                                            editRichText : Maybe (Nonempty (RichText (Slack.Id Slack.UserId) (Slack.Id Slack.ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString editing.text of
+                                                    Just nonempty ->
+                                                        RichText.fromNonemptyString local.localUser.timezone local.localUser.slackUsers channels nonempty |> Just
 
-                                else
+                                                    Nothing ->
+                                                        Nothing
+                                        in
+                                        threadMessageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadId
+                                            messageId
+                                            message
+                                            Nothing
+                                            revealedSpoilers
+                                            (RichText.maxLength - String.length editing.text)
+                                            editing
+                                            editRichText
+                                            loggedIn
+                                            SeqDict.empty
+                                            currentSlackUserId
+                                            local.localUser.slackUsers
+                                            channels
+                                            local
+
+                                    else
+                                        slackThreadMessageView
+                                            model.time
+                                            containerWidth
+                                            revealedSpoilers
+                                            highlight
+                                            currentSlackUserId
+                                            channels
+                                            local.localUser
+                                            (messageHover (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2 loggedIn model)
+                                            messageId
+                                            message
+                                            |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                Nothing ->
                                     slackThreadMessageView
                                         model.time
                                         containerWidth
@@ -13613,35 +13666,21 @@ slackThreadConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmId
                                         messageId
                                         message
                                         |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                            Nothing ->
-                                slackThreadMessageView
-                                    model.time
-                                    containerWidth
-                                    revealedSpoilers
-                                    highlight
-                                    currentSlackUserId
-                                    channels
-                                    local.localUser
-                                    (messageHover (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2 loggedIn model)
+                          )
+                            :: List.map
+                                (Tuple.mapSecond (Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                (newMessageLine
+                                    (User.slackUserColor local.localUser)
+                                    False
+                                    SeqDict.empty
+                                    maybeLastDate
+                                    date
+                                    lastViewedIndex
+                                    index
                                     messageId
-                                    message
-                                    |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        :: List.map
-                            (Tuple.mapSecond (Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                            (newMessageLine
-                                (User.slackUserColor local.localUser)
-                                False
-                                SeqDict.empty
-                                maybeLastDate
-                                date
-                                lastViewedIndex
-                                index
-                                messageId
-                            )
-                        ++ list
-                    )
+                                )
+                            ++ list
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
@@ -13844,42 +13883,62 @@ slackConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmIdNoThre
                         date =
                             Message.createdAt message |> Date.fromPosix local.localUser.timezone
                     in
-                    ( Just date
-                    , ( String.fromInt index
-                      , case maybeEditing of
-                            Just editing ->
-                                if editing.messageIndex == messageId && not isMobile then
-                                    let
-                                        editRichText : Maybe (Nonempty (RichText (Slack.Id Slack.UserId) (Slack.Id Slack.ChannelId)))
-                                        editRichText =
-                                            case String.Nonempty.fromString editing.text of
-                                                Just nonempty ->
-                                                    RichText.fromNonemptyString local.localUser.timezone local.localUser.slackUsers channels nonempty |> Just
+                    if local.localUser.user.deletedMessageVisibility == HideDeletedMessages && Message.isDeleted message && not (SeqDict.member messageId channel.threads) then
+                        ( maybeLastDate, hiddenMessageUnreadLine maybeLastDate lastViewedIndex index messageId ++ list )
 
-                                                Nothing ->
-                                                    Nothing
-                                    in
-                                    messageEditingView
-                                        containerWidth
-                                        model.time
-                                        isMobile
-                                        guildOrDmId
-                                        threadRoute2
-                                        message
-                                        Nothing
-                                        (SeqDict.get messageId channel.threads)
-                                        revealedSpoilers
-                                        (RichText.maxLength - String.length editing.text)
-                                        editing
-                                        editRichText
-                                        loggedIn
-                                        SeqDict.empty
-                                        currentSlackUserId
-                                        local.localUser.slackUsers
-                                        channels
-                                        local
+                    else
+                        ( Just date
+                        , ( String.fromInt index
+                          , case maybeEditing of
+                                Just editing ->
+                                    if editing.messageIndex == messageId && not isMobile then
+                                        let
+                                            editRichText : Maybe (Nonempty (RichText (Slack.Id Slack.UserId) (Slack.Id Slack.ChannelId)))
+                                            editRichText =
+                                                case String.Nonempty.fromString editing.text of
+                                                    Just nonempty ->
+                                                        RichText.fromNonemptyString local.localUser.timezone local.localUser.slackUsers channels nonempty |> Just
 
-                                else
+                                                    Nothing ->
+                                                        Nothing
+                                        in
+                                        messageEditingView
+                                            containerWidth
+                                            model.time
+                                            isMobile
+                                            guildOrDmId
+                                            threadRoute2
+                                            message
+                                            Nothing
+                                            (SeqDict.get messageId channel.threads)
+                                            revealedSpoilers
+                                            (RichText.maxLength - String.length editing.text)
+                                            editing
+                                            editRichText
+                                            loggedIn
+                                            SeqDict.empty
+                                            currentSlackUserId
+                                            local.localUser.slackUsers
+                                            channels
+                                            local
+
+                                    else
+                                        slackMessageView
+                                            model.time
+                                            containerWidth
+                                            revealedSpoilers
+                                            highlight
+                                            currentSlackUserId
+                                            channels
+                                            local.localUser
+                                            (SeqDict.get messageId channel.threads)
+                                            False
+                                            (messageHover (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2 loggedIn model)
+                                            messageId
+                                            message
+                                            |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
+
+                                Nothing ->
                                     slackMessageView
                                         model.time
                                         containerWidth
@@ -13894,37 +13953,21 @@ slackConversationViewHelper lastViewedIndex currentSlackUserId guildOrDmIdNoThre
                                         messageId
                                         message
                                         |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-
-                            Nothing ->
-                                slackMessageView
-                                    model.time
-                                    containerWidth
-                                    revealedSpoilers
-                                    highlight
-                                    currentSlackUserId
-                                    channels
-                                    local.localUser
-                                    (SeqDict.get messageId channel.threads)
+                          )
+                            :: List.map
+                                (Tuple.mapSecond (Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
+                                (newMessageLine
+                                    (User.slackUserColor local.localUser)
                                     False
-                                    (messageHover (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2 loggedIn model)
+                                    SeqDict.empty
+                                    maybeLastDate
+                                    date
+                                    lastViewedIndex
+                                    index
                                     messageId
-                                    message
-                                    |> Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)
-                      )
-                        :: List.map
-                            (Tuple.mapSecond (Ui.map (MessageViewMsg (SlackGuildOrDmId guildOrDmIdNoThread) threadRoute2)))
-                            (newMessageLine
-                                (User.slackUserColor local.localUser)
-                                False
-                                SeqDict.empty
-                                maybeLastDate
-                                date
-                                lastViewedIndex
-                                index
-                                messageId
-                            )
-                        ++ list
-                    )
+                                )
+                            ++ list
+                        )
 
                 Nothing ->
                     ( maybeLastDate, ( String.fromInt index, unloadedMessageView index ) :: list )
