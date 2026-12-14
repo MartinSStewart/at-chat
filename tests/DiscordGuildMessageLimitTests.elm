@@ -37,11 +37,16 @@ tests =
         , test "A guild past the limit loses its oldest messages across channels and threads" <|
             \_ ->
                 let
-                    -- The thread's 3 messages are the oldest, then channel A and B take turns,
-                    -- so trimming 6 takes the thread, A's first two and B's first one.
+                    -- The thread's messages are the oldest, then channel A and B take turns. The
+                    -- thread and B can only lose the 3 messages they have past the newest
+                    -- minMessagesPerConversation, so trimming 6 takes the thread's first three,
+                    -- A's first two and B's first one.
                     guild : DiscordBackendGuild
                     guild =
-                        guildWith (DiscordGuildMessageLimit.maxMessages - 2) 5 3
+                        guildWith
+                            (DiscordGuildMessageLimit.maxMessages - 2 * DiscordGuildMessageLimit.minMessagesPerConversation)
+                            (DiscordGuildMessageLimit.minMessagesPerConversation + 3)
+                            (DiscordGuildMessageLimit.minMessagesPerConversation + 3)
 
                     guild2 : DiscordBackendGuild
                     guild2 =
@@ -65,8 +70,8 @@ tests =
                             |> Expect.equal (Just [ True, False ])
                     , \_ ->
                         Maybe.andThen (\channel -> SeqDict.get (Id.fromInt 0) channel.threads) channelA
-                            |> Maybe.map (\thread -> ( List.map (isDeletedAt thread.messages) [ 0, 1, 2 ], OneToOne.size thread.linkedMessageIds ))
-                            |> Expect.equal (Just ( [ True, True, True ], 0 ))
+                            |> Maybe.map (\thread -> ( List.map (isDeletedAt thread.messages) [ 0, 1, 2, 3 ], OneToOne.size thread.linkedMessageIds ))
+                            |> Expect.equal (Just ( [ True, True, True, False ], DiscordGuildMessageLimit.minMessagesPerConversation ))
                     , \_ ->
                         Maybe.map
                             (\channel ->
@@ -86,6 +91,30 @@ tests =
                             )
                             channelB
                             |> Expect.equal (Just [ False, True ])
+                    ]
+                    ()
+        , test "Channels and threads keep their newest messages even when that leaves the guild past the limit" <|
+            \_ ->
+                let
+                    -- B's messages are interleaved with A's oldest, but B is too small to lose any
+                    guild : DiscordBackendGuild
+                    guild =
+                        guildWith DiscordGuildMessageLimit.maxMessages 5 0
+
+                    guild2 : DiscordBackendGuild
+                    guild2 =
+                        DiscordGuildMessageLimit.trim guild
+                in
+                Expect.all
+                    [ \_ -> liveMessageCount guild2 |> Expect.equal DiscordGuildMessageLimit.maxMessages
+                    , \_ ->
+                        SeqDict.get (discordId 1) guild2.channels
+                            |> Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 4, 5 ])
+                            |> Expect.equal (Just [ True, True, False ])
+                    , \_ ->
+                        SeqDict.get (discordId 2) guild2.channels
+                            |> Maybe.map (\channel -> ( liveCount channel.messages, OneToOne.size channel.linkedMessageIds ))
+                            |> Expect.equal (Just ( 5, 5 ))
                     ]
                     ()
         ]
