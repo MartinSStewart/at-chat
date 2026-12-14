@@ -1523,6 +1523,7 @@ type alias AdminData_DiscordChannel =
     { name : ChannelName
     , messageCount : Int
     , threadCount : Int
+    , threadMessageCount : Int
     , firstMessage : Maybe (Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
     , permissionOverwrites : List Discord.Overwrite
     }
