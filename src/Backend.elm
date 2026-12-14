@@ -23,6 +23,7 @@ import CustomEmoji exposing (CustomEmojiData)
 import DeleteUserAndFiles
 import Discord exposing (OptionalData(..))
 import DiscordAttachmentId exposing (DiscordAttachmentId)
+import DiscordGuildMessageLimit
 import DiscordSync
 import DiscordUserData exposing (DiscordBasicUserData, DiscordFullUserData, DiscordUserData(..), DiscordUserLoadingData(..))
 import DmChannel exposing (BackendDmChannel, DiscordDmChannel)
@@ -2589,7 +2590,9 @@ updateHelper msg model =
                         { model
                             | orphanedFilesLastHour = SeqSet.diff orphanedFiles filesToDelete
                             , orphanedDiscordGuildsLastHour = SeqSet.diff orphanedDiscordGuilds discordGuildsToDelete
-                            , discordGuilds = SeqSet.foldl SeqDict.remove model.discordGuilds discordGuildsToDelete
+                            , discordGuilds =
+                                SeqSet.foldl SeqDict.remove model.discordGuilds discordGuildsToDelete
+                                    |> SeqDict.map (\_ guild -> DiscordGuildMessageLimit.trim guild)
                             , orphanedSlackWorkspacesLastHour = SeqSet.diff orphanedSlackWorkspaces slackWorkspacesToDelete
                             , slackWorkspaces = SeqSet.foldl SeqDict.remove model.slackWorkspaces slackWorkspacesToDelete
                             , orphanedSlackDmChannelsLastHour = SeqSet.diff orphanedSlackDmChannels slackDmChannelsToDelete
