@@ -17,7 +17,7 @@ fill up the server's RAM.
 -}
 maxMessages : Int
 maxMessages =
-    100000
+    50000
 
 
 {-| Every channel and thread keeps at least its newest messages, so a quiet channel isn't
