@@ -275,6 +275,7 @@ adminChannel permissionOverwrites =
     { name = ChannelName.fromStringLossy "channel"
     , messageCount = 0
     , threadCount = 0
+    , threadMessageCount = 0
     , firstMessage = Nothing
     , permissionOverwrites = permissionOverwrites
     }

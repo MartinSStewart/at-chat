@@ -2178,6 +2178,8 @@ adminDiscordGuilds model =
                         { name = channel.name
                         , messageCount = IdArray.length channel.messages
                         , threadCount = SeqDict.size channel.threads
+                        , threadMessageCount =
+                            SeqDict.foldl (\_ thread total -> total + IdArray.length thread.messages) 0 channel.threads
                         , firstMessage = IdArray.get (Id.fromInt 0) channel.messages
                         , permissionOverwrites = channel.permissionOverwrites
                         }

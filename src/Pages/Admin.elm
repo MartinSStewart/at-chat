@@ -4215,6 +4215,13 @@ discordGuildsSection isMobile expandedSections expandedDiscordGuilds adminData =
                                     channelCount =
                                         SeqDict.size guild.channels
 
+                                    messageCount : Int
+                                    messageCount =
+                                        SeqDict.foldl
+                                            (\_ channel total -> total + channel.messageCount + channel.threadMessageCount)
+                                            0
+                                            guild.channels
+
                                     owner : Discord.Id Discord.UserId
                                     owner =
                                         MembersAndOwner.owner guild.membersAndOwner
@@ -4257,6 +4264,11 @@ discordGuildsSection isMobile expandedSections expandedDiscordGuilds adminData =
                                                     Ui.text (Discord.idToString owner)
                                             ]
                                         , Ui.text ("Channels: " ++ String.fromInt channelCount)
+                                        , Ui.el
+                                            [ Ui.width Ui.shrink
+                                            , MyUi.hoverText "Every message in the guild's channels and threads, deleted ones included"
+                                            ]
+                                            (Ui.text ("Messages: " ++ String.fromInt messageCount))
                                         , Ui.text ("Members: " ++ String.fromInt (SeqDict.size members))
                                         , if LocalState.canViewDiscordGuild linkedDiscordUsers guild.membersAndOwner then
                                             Ui.none
@@ -4719,6 +4731,7 @@ discordGuildChannel linkedGuildMembers guild guildId adminData ( channelId, chan
         , Ui.text ("Messages: " ++ String.fromInt channel.messageCount)
         , firstMessageView channel
         , Ui.text ("Threads: " ++ String.fromInt channel.threadCount)
+        , Ui.text ("Thread messages: " ++ String.fromInt channel.threadMessageCount)
         , loadingChannelErrorView (Discord.idToString channelId) isReloading
         ]
 
