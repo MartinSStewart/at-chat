@@ -3,6 +3,7 @@ module E2EDiscord exposing (discordTests)
 import Array
 import Audio
 import Backend
+import Bytes
 import ChannelDescription
 import ChannelHeader
 import ChannelName
@@ -4491,6 +4492,73 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
             )
         ]
     , E2EHelper.startTest
+        "Discord messages sent after a backup was made are fetched again when it's restored"
+        E2EHelper.startTime
+        normalConfig
+        [ E2EHelper.linkDiscordAndLogin
+            E2EHelper.sessionId0
+            (PersonName.toString Backend.adminUser.name)
+            E2EHelper.adminEmail
+            False
+            discordOp0Ready
+            discordOp0ReadySupplemental
+            (\admin ->
+                [ admin.sendToBackend 100 (AdminToBackend (Pages.Admin.ExportBackendRequest Pages.Admin.ExportAll))
+                , E2EHelper.andThenWebsocket 10000
+                    (\connection _ ->
+                        [ T.websocketSendString 100 connection """{"t":"MESSAGE_CREATE","s":205,"op":0,"d":{"type":0,"tts":false,"timestamp":"2026-04-03T11:30:00.000000+00:00","pinned":false,"mentions":[],"mention_roles":[],"mention_everyone":false,"id":"1533200000000000014","flags":0,"embeds":[],"edited_timestamp":null,"content":"DM sent while away","components":[],"channel_type":1,"channel_id":"222087308516524036","author":{"username":"kess","public_flags":0,"primary_guild":null,"id":"168547048902098944","global_name":"Kess","display_name_styles":null,"discriminator":"0","collectibles":null,"clan":null,"avatar_decoration_data":null,"avatar":"3e00277cfa8d0a40e05c8cda1b0dffd9"},"attachments":[]}}"""
+                        , checkKessDmMessages [ "Old DM message", "DM sent while away" ]
+                        ]
+                    )
+                , T.andThen
+                    100
+                    (\data ->
+                        case (E2EHelper.unwrapBackend data.backend).lastBackup of
+                            Just { bytes } ->
+                                [ admin.sendToBackend
+                                    100
+                                    (AdminToBackend
+                                        (Pages.Admin.ImportBackendChunkRequest { totalBytes = Bytes.width bytes, offset = 0 } bytes)
+                                    )
+                                ]
+
+                            Nothing ->
+                                [ T.checkState 0 (\_ -> Err "The backup wasn't made") ]
+                    )
+                , checkKessDmMessages [ "Old DM message" ]
+
+                -- The connection from before the restore was closed, so there's only the new one
+                , E2EHelper.andThenWebsocket
+                    100
+                    (\connection _ ->
+                        [ T.websocketSendString 100 connection """{"t":null,"s":null,"op":10,"d":{"heartbeat_interval":41250,"_trace":["[\\"gateway-prd-arm-us-east1-d-swb5\\",{\\"micros\\":0.0}]"]}}""" ]
+                    )
+                , E2EHelper.andThenWebsocket
+                    120
+                    (\connection websocketState ->
+                        -- Identifying (op 2) starts a new session, while op 6 resumes the one in the backup
+                        case
+                            Array.toList websocketState.dataSent
+                                |> List.filterMap (\{ data } -> Json.Decode.decodeString (Json.Decode.field "op" Json.Decode.int) data |> Result.toMaybe)
+                                |> List.filter (\op -> op == 2 || op == 6)
+                        of
+                            [ 2 ] ->
+                                [ T.websocketSendString
+                                    100
+                                    connection
+                                    (String.replace "222087309351321612" "1533200000000000014" discordOp0Ready)
+                                , T.websocketSendString 100 connection discordOp0ReadySupplemental
+                                ]
+
+                            _ ->
+                                [ T.checkState 0 (\_ -> Err "Expected a new session to be started instead of the old one being resumed") ]
+                    )
+                , checkKessDmMessages [ "Old DM message", "DM sent while away" ]
+                , T.checkState 100 checkNoDiscordParseErrors
+                ]
+            )
+        ]
+    , E2EHelper.startTest
         "Discord DM messages are held back until the account has used the DM channel"
         E2EHelper.startTime
         normalConfig
@@ -5747,6 +5815,34 @@ checkDiscordDmRoute channelId model =
 
 {-| The Discord DM channel `discordDmMessage` sends messages to.
 -}
+checkKessDmMessages : List String -> T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
+checkKessDmMessages expected =
+    T.checkState
+        100
+        (\data ->
+            case SeqDict.get kessDmChannelId (E2EHelper.unwrapBackend data.backend).discordDmChannels of
+                Just dmChannel ->
+                    let
+                        actual : List String
+                        actual =
+                            IdArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend)
+                    in
+                    if actual == expected then
+                        Ok ()
+
+                    else
+                        Err
+                            ("Expected the DM with kess to contain "
+                                ++ messagesToDebugString expected
+                                ++ " but it contains "
+                                ++ messagesToDebugString actual
+                            )
+
+                Nothing ->
+                    Err "The DM is missing from the backend"
+        )
+
+
 kessDmChannelId : Discord.Id Discord.PrivateChannelId
 kessDmChannelId =
     Unsafe.uint64 "222087308516524036" |> Discord.idFromUInt64

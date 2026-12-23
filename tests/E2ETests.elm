@@ -8,6 +8,8 @@ import ChannelName
 import Codec
 import Coord
 import Dict
+import Discord
+import DiscordUserData exposing (DiscordUserData(..))
 import Duration
 import E2EDiscord
 import E2EDrawing
@@ -59,7 +61,7 @@ import String.Nonempty exposing (NonemptyString(..))
 import Test.Html.Query
 import Test.Html.Selector
 import Time
-import Types exposing (BackendMsg, FrontendModel, FrontendMsg, LocalChange(..), ToBackend(..), ToFrontend)
+import Types exposing (BackendModel, BackendMsg, FrontendModel, FrontendMsg, LocalChange(..), ToBackend(..), ToFrontend)
 import User exposing (NotificationLevel(..))
 import UserOptions
 import UserSession
@@ -2930,7 +2932,7 @@ tests discordOp0Ready discordOp0ReadySupplemental discordStickerPacks atUserIcon
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).discordGuilds == (E2EHelper.unwrapBackend afterImportData.backend).discordGuilds)
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).discordDmChannels == (E2EHelper.unwrapBackend afterImportData.backend).discordDmChannels)
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).users == (E2EHelper.unwrapBackend afterImportData.backend).users)
-                                        && ((E2EHelper.unwrapBackend beforeExportData.backend).discordUsers == (E2EHelper.unwrapBackend afterImportData.backend).discordUsers)
+                                        && (discordUsersWithoutConnections (E2EHelper.unwrapBackend beforeExportData.backend) == discordUsersWithoutConnections (E2EHelper.unwrapBackend afterImportData.backend))
                                 then
                                     Ok ()
 
@@ -3073,7 +3075,7 @@ tests discordOp0Ready discordOp0ReadySupplemental discordStickerPacks atUserIcon
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).discordGuilds == (E2EHelper.unwrapBackend afterImportData.backend).discordGuilds)
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).discordDmChannels == (E2EHelper.unwrapBackend afterImportData.backend).discordDmChannels)
                                         && ((E2EHelper.unwrapBackend beforeExportData.backend).users == (E2EHelper.unwrapBackend afterImportData.backend).users)
-                                        && ((E2EHelper.unwrapBackend beforeExportData.backend).discordUsers == (E2EHelper.unwrapBackend afterImportData.backend).discordUsers)
+                                        && (discordUsersWithoutConnections (E2EHelper.unwrapBackend beforeExportData.backend) == discordUsersWithoutConnections (E2EHelper.unwrapBackend afterImportData.backend))
                                 then
                                     Ok ()
 
@@ -3447,6 +3449,25 @@ tests discordOp0Ready discordOp0ReadySupplemental discordStickerPacks atUserIcon
     , E2ESheepGame.imageInQuestionOpensImageViewerTest imageUploadConfig
     , E2EWordSpellingGame.tests normalConfig
     ]
+
+
+{-| Restoring a backup gives every linked Discord account a new gateway connection.
+-}
+discordUsersWithoutConnections : BackendModel -> SeqDict.SeqDict (Discord.Id Discord.UserId) DiscordUserData
+discordUsersWithoutConnections model =
+    SeqDict.map
+        (\_ discordUser ->
+            case discordUser of
+                FullData data ->
+                    FullData { data | connection = Discord.init 0 }
+
+                BasicData _ ->
+                    discordUser
+
+                NeedsAuthAgain _ ->
+                    discordUser
+        )
+        model.discordUsers
 
 
 backupRequests : T.Data FrontendModel E2EHelper.BackendModel2 -> List HttpRequest

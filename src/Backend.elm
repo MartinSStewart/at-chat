@@ -12324,9 +12324,16 @@ updateFromFrontendAdmin time clientId toBackend model =
                                 |> Bytes.Encode.encode
                                 |> Bytes.Decode.decode WireHelper.decodeStreamedBackendModel
                         of
-                            Just model2 ->
+                            Just restoredModel ->
+                                let
+                                    ( model2, reconnectCmd ) =
+                                        startNewDiscordSessions model restoredModel
+                                in
                                 ( model2
-                                , Lamdera.sendToFrontend clientId (Pages.Admin.ImportBackendResponse (Ok ()) |> AdminToFrontend)
+                                , Command.batch
+                                    [ Lamdera.sendToFrontend clientId (Pages.Admin.ImportBackendResponse (Ok ()) |> AdminToFrontend)
+                                    , reconnectCmd
+                                    ]
                                 )
 
                             Nothing ->
@@ -12341,6 +12348,82 @@ updateFromFrontendAdmin time clientId toBackend model =
 
         Pages.Admin.TypeThatIsAlwaysInvalidRequest _ ->
             BackendExtra.addLog time Log.ReceivedTypeThatIsAlwaysInvalid model
+
+
+{-| A backup holds the Discord gateway sessions as they were when it was made. The server kept
+receiving events after that, so if one of those sessions is still alive when the backup is loaded,
+resuming it says nothing about what's missing from the backup. Discord only sends a READY event at
+the start of a new session, and that's what `DiscordSync.catchUpAfterReady` needs in order to fetch
+the messages sent since the backup was made.
+-}
+startNewDiscordSessions :
+    BackendModel
+    -> BackendModel
+    -> ( BackendModel, Command BackendOnly ToFrontend BackendMsg )
+startNewDiscordSessions modelBeforeRestore restoredModel =
+    let
+        closeCmds : List (Command BackendOnly ToFrontend BackendMsg)
+        closeCmds =
+            SeqDict.toList modelBeforeRestore.discordUsers
+                |> List.filterMap
+                    (\( discordUserId, discordUser ) ->
+                        case discordUser of
+                            FullData data ->
+                                case data.connection.websocketHandle of
+                                    Just connection ->
+                                        DiscordSync.websocketClose (WebsocketClosed_ClosedByBackendForUser discordUserId) connection
+                                            |> Task.perform (WebsocketClosedByBackendForUser discordUserId Nothing)
+                                            |> Just
+
+                                    Nothing ->
+                                        Nothing
+
+                            BasicData _ ->
+                                Nothing
+
+                            NeedsAuthAgain _ ->
+                                Nothing
+                    )
+
+        openCmds : List (Command BackendOnly ToFrontend BackendMsg)
+        openCmds =
+            SeqDict.toList restoredModel.discordUsers
+                |> List.filterMap
+                    (\( discordUserId, discordUser ) ->
+                        case discordUser of
+                            FullData _ ->
+                                DiscordSync.websocketCreateHandle
+                                    "startNewDiscordSessions"
+                                    (WebsocketCreatedHandleForUser discordUserId)
+                                    Discord.websocketGatewayUrl
+                                    |> Just
+
+                            BasicData _ ->
+                                Nothing
+
+                            NeedsAuthAgain _ ->
+                                Nothing
+                    )
+    in
+    ( { restoredModel
+        | discordUsers =
+            SeqDict.map
+                (\_ discordUser ->
+                    case discordUser of
+                        FullData data ->
+                            FullData { data | connection = Discord.init data.connection.reconnect.seed }
+
+                        BasicData _ ->
+                            discordUser
+
+                        NeedsAuthAgain _ ->
+                            discordUser
+                )
+                restoredModel.discordUsers
+        , pendingGatewayReconnects = SeqDict.empty
+      }
+    , Command.batch (closeCmds ++ openCmds)
+    )
 
 
 {-| How much of a backup gets sent in each ToFrontend message. Sending the whole backup
