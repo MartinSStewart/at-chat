@@ -238,6 +238,23 @@ export at a time the same way the daily check does, keeping only a summary of th
 memory is in proportion to the non-guild part of the model plus the largest single guild
 rather than to the whole backup.
 
+## Measuring how much heap a backup takes
+
+`backup-heap.js` answers "which part of the model fills node's memory?". The sizes `backup-diff.js`
+prints are of the encoding, and a backup takes over twenty times its file size once decoded, by
+different amounts for different parts. This loads one export whole, then empties its parts one at
+a time, running a full garbage collection after each, and prints how much heap each part was
+keeping alive. The Discord guilds are split into their links, thread messages, channel messages,
+members and the rest.
+
+```
+scripts/backup-downloader/build-backup-heap.sh <deployed commit> [output path]
+node --expose-gc --max-old-space-size=8000 backup-heap.js backend-export-2026-12-23-21:00:00.bin
+```
+
+It holds the whole decoded model, so it needs about as much memory as the production backend
+does. Don't run it on the production server.
+
 ## Files
 
 | File                            | Purpose                                                   |
@@ -247,6 +264,9 @@ rather than to the whole backup.
 | `src/BackupDiff.elm`            | Compares two whole exports (see "Comparing two backups"). |
 | `backup-diff-runner.js`         | Node host appended to the compiled `BackupDiff.elm`.      |
 | `build-backup-diff.sh`          | Builds `backup-diff.js` from a given commit.              |
+| `src/BackupHeap.elm`            | Measures the heap each part of an export takes.           |
+| `backup-heap-runner.js`         | Node host appended to the compiled `BackupHeap.elm`.      |
+| `build-backup-heap.sh`          | Builds `backup-heap.js` from a given commit.              |
 | `run.js`                        | Node host that starts the program and implements its ports.|
 | `systemd/at-chat-backup.service`| One-shot unit that runs the program.                      |
 | `systemd/at-chat-backup.timer`  | Daily trigger for the service.                            |
