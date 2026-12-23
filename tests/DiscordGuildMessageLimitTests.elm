@@ -145,6 +145,7 @@ guildWith channelACount channelBCount threadCount =
     , customEmojis = SeqSet.empty
     , roles = SeqDict.empty
     , lastTypedAt = SeqDict.empty
+    , categories = SeqDict.empty
     }
 
 
@@ -159,6 +160,8 @@ channelWith createdAts threads =
     , threads = threads
     , dateDividerDrawings = SeqDict.empty
     , permissionOverwrites = []
+    , position = 0
+    , parentId = Nothing
     }
 
 
