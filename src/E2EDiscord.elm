@@ -5813,8 +5813,6 @@ checkDiscordDmRoute channelId model =
             Err "Expected the frontend to have finished loading"
 
 
-{-| The Discord DM channel `discordDmMessage` sends messages to.
--}
 checkKessDmMessages : List String -> T.Action ToBackend FrontendMsg FrontendModel ToFrontend BackendMsg E2EHelper.BackendModel2
 checkKessDmMessages expected =
     T.checkState
@@ -5843,6 +5841,8 @@ checkKessDmMessages expected =
         )
 
 
+{-| The Discord DM channel `discordDmMessage` sends messages to.
+-}
 kessDmChannelId : Discord.Id Discord.PrivateChannelId
 kessDmChannelId =
     Unsafe.uint64 "222087308516524036" |> Discord.idFromUInt64
