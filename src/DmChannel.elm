@@ -8,6 +8,8 @@ module DmChannel exposing
     , LoadedMessages
     , addRepliedToMatches
     , backendInit
+    , discordLatestMessageId
+    , discordLatestThreadMessageId
     , frontendInit
     , gamesToFrontend
     , latestFrontendMessageId
@@ -30,6 +32,8 @@ module DmChannel exposing
 
 import Date exposing (Date)
 import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId(..))
 import Drawing exposing (Drawing)
 import Effect.Time as Time
@@ -71,9 +75,9 @@ type alias E2eeEnabledData =
 
 
 type alias DiscordDmChannel =
-    { messages : IdArray ChannelMessageId (Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    { messages : DiscordMessageArray ChannelMessageId
     , lastTypedAt : SeqDict (Discord.Id Discord.UserId) { time : Time.Posix, messageIndex : Maybe (Id ChannelMessageId) }
-    , linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId)
+    , linkedMessageIds : DiscordMessageLinks ChannelMessageId
     , members : NonemptyDict (Discord.Id Discord.UserId) { messagesSent : Int }
     , dateDividerDrawings : SeqDict Date (Drawing (Discord.Id Discord.UserId))
     }
@@ -264,6 +268,16 @@ latestMessageId channel =
     IdArray.length channel.messages - 1 |> Id.fromInt
 
 
+discordLatestMessageId : { a | messages : DiscordMessageArray ChannelMessageId } -> Id ChannelMessageId
+discordLatestMessageId channel =
+    DiscordMessageArray.length channel.messages - 1 |> Id.fromInt
+
+
+discordLatestThreadMessageId : { a | messages : DiscordMessageArray ThreadMessageId } -> Id ThreadMessageId
+discordLatestThreadMessageId thread =
+    DiscordMessageArray.length thread.messages - 1 |> Id.fromInt
+
+
 latestFrontendMessageId : { a | messages : MessageArray ChannelMessageId b c } -> Id ChannelMessageId
 latestFrontendMessageId channel =
     MessageArray.length channel.messages - 1 |> Id.fromInt
@@ -289,10 +303,30 @@ toFrontendHelper preloadMessages channel =
 
 toDiscordFrontendHelper :
     Bool
-    -> { a | messages : IdArray messageId (Message messageId userId channelId), threads : SeqDict (Id messageId) DiscordBackendThread }
-    -> MessageArray messageId userId channelId
+    -> { a | messages : DiscordMessageArray messageId, threads : SeqDict (Id messageId) DiscordBackendThread }
+    -> MessageArray messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
 toDiscordFrontendHelper preloadMessages channel =
-    loadThreadStarters channel.threads channel.messages (Thread.loadMessages preloadMessages channel.messages)
+    discordLoadThreadStarters channel.threads channel.messages (Thread.discordLoadMessages preloadMessages channel.messages)
+
+
+discordLoadThreadStarters :
+    SeqDict (Id messageId) thread
+    -> DiscordMessageArray messageId
+    -> MessageArray messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
+    -> MessageArray messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
+discordLoadThreadStarters threads backendMessages messages =
+    SeqDict.foldl
+        (\threadId _ list ->
+            case DiscordMessageArray.get threadId backendMessages of
+                Just message ->
+                    ( threadId, message ) :: list
+
+                Nothing ->
+                    list
+        )
+        []
+        threads
+        |> (\threadStarters -> MessageArray.setMany threadStarters messages)
 
 
 {-| The message a thread was started from is always loaded, even when the rest of

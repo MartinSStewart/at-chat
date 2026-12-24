@@ -14,7 +14,8 @@ is what that part was keeping alive.
 import Array
 import Bytes exposing (Bytes)
 import Bytes.Decode
-import IdArray
+import DiscordMessageArray
+import DiscordMessageLinks
 import Json.Encode
 import LocalState
 import MembersAndOwner
@@ -118,16 +119,16 @@ steps =
             mapDiscordChannels
                 (\channel ->
                     { channel
-                        | linkedMessageIds = OneToOne.empty
-                        , threads = SeqDict.map (\_ thread -> { thread | linkedMessageIds = OneToOne.empty }) channel.threads
+                        | linkedMessageIds = DiscordMessageLinks.empty
+                        , threads = SeqDict.map (\_ thread -> { thread | linkedMessageIds = DiscordMessageLinks.empty }) channel.threads
                     }
                 )
       }
     , { label = "discordGuilds: thread messages"
-      , apply = mapDiscordChannels (\channel -> { channel | threads = SeqDict.map (\_ thread -> { thread | messages = IdArray.empty }) channel.threads })
+      , apply = mapDiscordChannels (\channel -> { channel | threads = SeqDict.map (\_ thread -> { thread | messages = DiscordMessageArray.empty }) channel.threads })
       }
     , { label = "discordGuilds: channel messages"
-      , apply = mapDiscordChannels (\channel -> { channel | messages = IdArray.empty })
+      , apply = mapDiscordChannels (\channel -> { channel | messages = DiscordMessageArray.empty })
       }
     , { label = "discordGuilds: members"
       , apply =

@@ -9,6 +9,7 @@ import Codec
 import Coord
 import Dict
 import Discord
+import DiscordMessageArray
 import DiscordUserData exposing (DiscordUserData(..))
 import Duration
 import E2EDiscord
@@ -3749,7 +3750,7 @@ attackerTriesToReadPrivateDiscordChannel config discordOpReady discordOpSuppleme
                 |> Maybe.andThen (\guild -> SeqDict.get E2EHelper.privateDiscordChannelId guild.channels)
 
         privateChannelMessageCount data =
-            privateChannel data |> Maybe.map (\channel -> IdArray.length channel.messages)
+            privateChannel data |> Maybe.map (\channel -> DiscordMessageArray.length channel.messages)
     in
     T.start
         "Attacker in a Discord guild tries to read a private channel"

@@ -82,6 +82,7 @@ import Bytes.Decode
 import Bytes.Encode
 import Call exposing (CallId(..))
 import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
 import DiscordUserData exposing (DiscordFullUserData, DiscordUserData(..), DiscordUserLoadingData(..), NeedsAuthAgainData)
 import DmChannel exposing (BackendDmChannel, DiscordDmChannel, DiscordFrontendDmChannel, FrontendDmChannel)
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId(..))
@@ -535,7 +536,7 @@ unreadOverviewData userId user model =
                                             ChannelActive ->
                                                 { channels =
                                                     case
-                                                        unreadMessages
+                                                        discordUnreadMessages
                                                             (SeqDict.get guildOrDmId user.lastViewedMessage)
                                                             channel
                                                     of
@@ -548,7 +549,7 @@ unreadOverviewData userId user model =
                                                     SeqDict.foldl
                                                         (\threadId thread dict3 ->
                                                             case
-                                                                unreadMessages
+                                                                discordUnreadMessages
                                                                     (SeqDict.get ( guildOrDmId, threadId ) user.lastViewedThreadMessage)
                                                                     thread
                                                             of
@@ -594,7 +595,7 @@ unreadOverviewData userId user model =
                     of
                         Just currentUserId ->
                             case
-                                unreadMessages
+                                discordUnreadMessages
                                     (SeqDict.get
                                         (DiscordGuildOrDmId (DiscordGuildOrDmId_Dm { currentUserId = currentUserId, channelId = channelId }))
                                         user.lastViewedMessage
@@ -955,6 +956,39 @@ unreadMessages maybeLastViewed channel =
             |> List.indexedMap (\index message -> ( oldestIncluded + index |> Id.fromInt, message ))
             |> SeqDict.fromList
             |> Thread.withRepliedToMessages channel.messages
+            |> Just
+
+    else
+        Nothing
+
+
+discordUnreadMessages :
+    Maybe (Id messageId)
+    -> { a | messages : DiscordMessageArray messageId }
+    -> Maybe (SeqDict (Id messageId) (DiscordMessageArray.DiscordMessage messageId))
+discordUnreadMessages maybeLastViewed channel =
+    let
+        messageCount : Int
+        messageCount =
+            DiscordMessageArray.length channel.messages
+
+        oldestUnread : Int
+        oldestUnread =
+            case maybeLastViewed of
+                Just lastViewed ->
+                    Id.toInt lastViewed + 1
+
+                Nothing ->
+                    0
+
+        oldestIncluded : Int
+        oldestIncluded =
+            max oldestUnread (messageCount - UserSession.unreadOverviewMessageLimit)
+    in
+    if oldestUnread < messageCount then
+        DiscordMessageArray.slice (Id.fromInt oldestIncluded) (Id.fromInt messageCount) channel.messages
+            |> SeqDict.fromList
+            |> Thread.discordWithRepliedToMessages channel.messages
             |> Just
 
     else
@@ -1795,7 +1829,7 @@ discordDmChannelToFrontend :
 discordDmChannelToFrontend preloadMessages dmChannel linkedDiscordUsers =
     if List.any (\( linkedId, _ ) -> NonemptyDict.member linkedId dmChannel.members) (SeqDict.toList linkedDiscordUsers) then
         { messages = DmChannel.toDiscordFrontendHelper preloadMessages { messages = dmChannel.messages, threads = SeqDict.empty }
-        , visibleMessages = VisibleMessages.init preloadMessages (IdArray.length dmChannel.messages)
+        , visibleMessages = VisibleMessages.init preloadMessages (DiscordMessageArray.length dmChannel.messages)
         , lastTypedAt = dmChannel.lastTypedAt
         , members = dmChannel.members
         , dateDividerDrawings = dmChannel.dateDividerDrawings
@@ -2176,11 +2210,11 @@ adminDiscordGuilds model =
                 SeqDict.map
                     (\_ channel ->
                         { name = channel.name
-                        , messageCount = IdArray.length channel.messages
+                        , messageCount = DiscordMessageArray.length channel.messages
                         , threadCount = SeqDict.size channel.threads
                         , threadMessageCount =
-                            SeqDict.foldl (\_ thread total -> total + IdArray.length thread.messages) 0 channel.threads
-                        , firstMessage = IdArray.get (Id.fromInt 0) channel.messages
+                            SeqDict.foldl (\_ thread total -> total + DiscordMessageArray.length thread.messages) 0 channel.threads
+                        , firstMessage = DiscordMessageArray.get (Id.fromInt 0) channel.messages
                         , permissionOverwrites = channel.permissionOverwrites
                         }
                     )
@@ -2285,8 +2319,8 @@ adminDiscordDmChannels model =
     SeqDict.map
         (\_ channel ->
             { members = channel.members
-            , messageCount = IdArray.length channel.messages
-            , firstMessage = IdArray.get (Id.fromInt 0) channel.messages
+            , messageCount = DiscordMessageArray.length channel.messages
+            , firstMessage = DiscordMessageArray.get (Id.fromInt 0) channel.messages
             }
         )
         model.discordDmChannels
@@ -3195,7 +3229,7 @@ handleDrawingChange sessionId clientId changeId guildOrDmId anchor change model 
                                             channelId
                                             (case anchor of
                                                 Drawing.MessageAnchor threadRoute anchor2 ->
-                                                    LocalState.drawingHandleChangeHelperBackend
+                                                    LocalState.discordDrawingHandleChangeHelperBackend
                                                         currentUserId
                                                         change
                                                         threadRoute
@@ -3239,7 +3273,7 @@ handleDrawingChange sessionId clientId changeId guildOrDmId anchor change model 
                                 data.channelId
                                 (case anchor of
                                     Drawing.MessageAnchor (NoThreadWithMessage messageId) anchor2 ->
-                                        LocalState.drawingHandleChangeNoThreadBackend
+                                        LocalState.discordDrawingHandleChangeNoThreadBackend
                                             data.currentUserId
                                             anchor2
                                             change

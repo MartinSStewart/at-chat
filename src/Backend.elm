@@ -24,6 +24,8 @@ import DeleteUserAndFiles
 import Discord exposing (OptionalData(..))
 import DiscordAttachmentId exposing (DiscordAttachmentId)
 import DiscordGuildMessageLimit
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import DiscordSync
 import DiscordUserData exposing (DiscordBasicUserData, DiscordFullUserData, DiscordUserData(..), DiscordUserLoadingData(..))
 import DmChannel exposing (BackendDmChannel, DiscordDmChannel)
@@ -1466,7 +1468,7 @@ updateHelper msg model =
                                                                     let
                                                                         ( messages, linkedMessageIds ) =
                                                                             DiscordSync.messagesAndLinks
-                                                                                { messages = IdArray.empty, linkedMessageIds = OneToOne.empty }
+                                                                                { messages = DiscordMessageArray.empty, linkedMessageIds = DiscordMessageLinks.empty }
                                                                                 (List.reverse data.messages)
                                                                                 model.discordCustomEmojis
                                                                                 SeqDict.empty
@@ -1702,7 +1704,7 @@ updateHelper msg model =
                             attachments2 =
                                 DiscordSync.addUploadResponsesToDiscordAttachments attachments model.discordAttachments
 
-                            linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId)
+                            linkedMessageIds : DiscordMessageLinks ChannelMessageId
                             linkedMessageIds =
                                 DiscordSync.messageLinks (List.reverse reload.messages)
 
@@ -1730,14 +1732,14 @@ updateHelper msg model =
                                             threadMessageId =
                                                 Discord.idToUInt64 thread.threadId |> Discord.idFromUInt64
                                         in
-                                        case OneToOne.second threadMessageId linkedMessageIds of
+                                        case DiscordMessageLinks.second threadMessageId linkedMessageIds of
                                             Just channelMessageIndex ->
                                                 let
                                                     -- Keep whatever the thread already had that isn't
                                                     -- loaded from Discord, such as drawings
                                                     existingThread : DiscordBackendThread
                                                     existingThread =
-                                                        case OneToOne.second threadMessageId channel.linkedMessageIds of
+                                                        case DiscordMessageLinks.second threadMessageId channel.linkedMessageIds of
                                                             Just oldMessageIndex ->
                                                                 SeqDict.get oldMessageIndex channel.threads
                                                                     |> Maybe.withDefault Thread.discordBackendInit
@@ -1754,7 +1756,7 @@ updateHelper msg model =
                                                             model.discordStickers
                                                             attachments2
                                                 in
-                                                if IdArray.isEmpty threadMessages then
+                                                if DiscordMessageArray.isEmpty threadMessages then
                                                     -- A thread nobody has written anything in yet is
                                                     -- the same as the message not having a thread
                                                     Nothing
@@ -2065,14 +2067,14 @@ updateHelper msg model =
                                                     channelId
                                                     (case threadRouteWithMessage of
                                                         NoThreadWithMessage messageId ->
-                                                            LocalState.addEmbedBackend messageId result channel
+                                                            LocalState.discordAddEmbedBackend messageId result channel
 
                                                         ViewThreadWithMessage threadId messageId ->
                                                             { channel
                                                                 | threads =
                                                                     SeqDict.updateIfExists
                                                                         threadId
-                                                                        (LocalState.addEmbedBackend messageId result)
+                                                                        (LocalState.discordAddEmbedBackend messageId result)
                                                                         channel.threads
                                                             }
                                                     )
@@ -2142,7 +2144,7 @@ updateHelper msg model =
                         | discordDmChannels =
                             SeqDict.insert
                                 channelId
-                                (LocalState.addEmbedBackend messageId result channel)
+                                (LocalState.discordAddEmbedBackend messageId result channel)
                                 model.discordDmChannels
                       }
                     , Broadcast.toDiscordDmChannel
@@ -3041,7 +3043,7 @@ addNewChannelMessages model attachments channelMessages existingChannels guild =
                                     List.filterMap
                                         (\thread ->
                                             case
-                                                OneToOne.second
+                                                DiscordMessageLinks.second
                                                     (Discord.idToUInt64 thread.threadId |> Discord.idFromUInt64)
                                                     linkedMessageIds
                                             of
@@ -3060,7 +3062,7 @@ addNewChannelMessages model attachments channelMessages existingChannels guild =
                                                                 model.discordStickers
                                                                 attachments
                                                     in
-                                                    if IdArray.isEmpty threadMessages then
+                                                    if DiscordMessageArray.isEmpty threadMessages then
                                                         Nothing
 
                                                     else
@@ -3088,11 +3090,11 @@ addNewChannelMessages model attachments channelMessages existingChannels guild =
 
 
 addMessagesSent :
-    IdArray messageId (Message messageId (Discord.Id Discord.UserId) channelId)
+    DiscordMessageArray messageId
     -> NonemptyDict (Discord.Id Discord.UserId) { a | messagesSent : Int }
     -> NonemptyDict (Discord.Id Discord.UserId) { a | messagesSent : Int }
 addMessagesSent messages members =
-    IdArray.foldl
+    DiscordMessageArray.foldl
         (\message members2 ->
             case message of
                 UserTextMessage message2 ->
@@ -3722,7 +3724,7 @@ discordStartThread timezone discordUser channel channelId threadId messageId mod
         { channelId = channelId
         , messageId = messageId
         , name =
-            (case IdArray.get threadId channel.messages of
+            (case DiscordMessageArray.get threadId channel.messages of
                 Just message ->
                     case message of
                         UserTextMessage a ->
@@ -4257,7 +4259,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
 
                                                 richText : Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
                                                 richText =
-                                                    RichText.fromNonemptyString timezone guildMembers (LocalState.guildChannelNames timezone guildMembers guild.channels) text
+                                                    RichText.fromNonemptyString timezone guildMembers (LocalState.discordGuildChannelNames timezone guildMembers guild.channels) text
                                             in
                                             case
                                                 ( RichText.toDiscord model.discordCustomEmojis guild.channels richText
@@ -4279,7 +4281,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                         id.channelId
                                                         (case maybeReplyTo of
                                                             Just replyTo ->
-                                                                OneToOne.first replyTo channel.linkedMessageIds
+                                                                DiscordMessageLinks.first replyTo channel.linkedMessageIds
 
                                                             Nothing ->
                                                                 Nothing
@@ -4302,7 +4304,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     )
 
                                                 ( Ok discordText, ViewThreadWithMaybeMessage threadId maybeReplyTo ) ->
-                                                    case OneToOne.first threadId channel.linkedMessageIds of
+                                                    case DiscordMessageLinks.first threadId channel.linkedMessageIds of
                                                         Just messageId ->
                                                             let
                                                                 thread : DiscordBackendThread
@@ -4345,7 +4347,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                                             (Discord.idToUInt64 messageId |> Discord.idFromUInt64)
                                                                             (case maybeReplyTo of
                                                                                 Just replyTo ->
-                                                                                    OneToOne.first replyTo thread.linkedMessageIds
+                                                                                    DiscordMessageLinks.first replyTo thread.linkedMessageIds
 
                                                                                 Nothing ->
                                                                                     Nothing
@@ -4426,7 +4428,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                         (Discord.idToUInt64 data.channelId |> Discord.idFromUInt64)
                                                         (case maybeReplyTo of
                                                             Just replyTo ->
-                                                                OneToOne.first replyTo dmChannel.linkedMessageIds
+                                                                DiscordMessageLinks.first replyTo dmChannel.linkedMessageIds
 
                                                             Nothing ->
                                                                 Nothing
@@ -4803,7 +4805,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     Just id.channelId
 
                                                 ViewThread threadId ->
-                                                    case OneToOne.first threadId channel.linkedMessageIds of
+                                                    case DiscordMessageLinks.first threadId channel.linkedMessageIds of
                                                         Just messageId ->
                                                             Discord.idToUInt64 messageId
                                                                 |> Discord.idFromUInt64
@@ -4957,7 +4959,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     SeqDict.insert
                                                         id.guildId
                                                         (LocalState.updateChannel
-                                                            (LocalState.addReactionEmoji emoji id.currentUserId threadRoute)
+                                                            (LocalState.discordAddReactionEmoji emoji id.currentUserId threadRoute)
                                                             id.channelId
                                                             guild
                                                         )
@@ -5014,7 +5016,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 | discordDmChannels =
                                                     SeqDict.updateIfExists
                                                         data.channelId
-                                                        (LocalState.addReactionEmojiHelper emoji data.currentUserId messageId)
+                                                        (LocalState.discordAddReactionEmojiHelper emoji data.currentUserId messageId)
                                                         model.discordDmChannels
                                                 , users = NonemptyDict.insert session.userId (User.addRecentlyUsedEmoji emoji user) model.users
                                               }
@@ -5031,7 +5033,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                         |> ServerChange
                                                     )
                                                     model
-                                                , case OneToOne.first messageId channel.linkedMessageIds of
+                                                , case DiscordMessageLinks.first messageId channel.linkedMessageIds of
                                                     Just discordMessageId ->
                                                         Discord.createReactionPayload
                                                             (Discord.userToken userData.auth)
@@ -5186,7 +5188,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     SeqDict.insert
                                                         id.guildId
                                                         (LocalState.updateChannel
-                                                            (LocalState.removeReactionEmoji emoji id.currentUserId threadRoute)
+                                                            (LocalState.discordRemoveReactionEmoji emoji id.currentUserId threadRoute)
                                                             id.channelId
                                                             guild
                                                         )
@@ -5247,7 +5249,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 | discordDmChannels =
                                                     SeqDict.updateIfExists
                                                         data.channelId
-                                                        (LocalState.removeReactionEmojiHelper emoji data.currentUserId messageId)
+                                                        (LocalState.discordRemoveReactionEmojiHelper emoji data.currentUserId messageId)
                                                         model.discordDmChannels
                                               }
                                             , Command.batch
@@ -5263,7 +5265,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                         |> ServerChange
                                                     )
                                                     model
-                                                , case OneToOne.first messageId channel.linkedMessageIds of
+                                                , case DiscordMessageLinks.first messageId channel.linkedMessageIds of
                                                     Just discordMessageId ->
                                                         Discord.deleteOwnReactionPayload
                                                             (Discord.userToken userData.auth)
@@ -5447,11 +5449,11 @@ updateFromFrontendWithTime time sessionId clientId msg model =
 
                                 richText : Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
                                 richText =
-                                    RichText.fromNonemptyString timezone guildMembers (LocalState.guildChannelNames timezone guildMembers guild.channels) newContent
+                                    RichText.fromNonemptyString timezone guildMembers (LocalState.discordGuildChannelNames timezone guildMembers guild.channels) newContent
                             in
                             case
                                 ( RichText.toDiscord model.discordCustomEmojis guild.channels richText
-                                , LocalState.editMessageHelper
+                                , LocalState.discordEditMessageHelper
                                     time
                                     currentUserId
                                     richText
@@ -5542,7 +5544,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                             in
                             case
                                 ( RichText.toDiscord model.discordCustomEmojis SeqDict.empty richText
-                                , LocalState.editMessageHelperNoThread
+                                , LocalState.discordEditMessageHelperNoThread
                                     time
                                     dmData.currentUserId
                                     richText
@@ -5578,7 +5580,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 |> ServerChange
                                             )
                                             model
-                                        , case OneToOne.first messageId channel2.linkedMessageIds of
+                                        , case DiscordMessageLinks.first messageId channel2.linkedMessageIds of
                                             Just discordMessageId ->
                                                 Discord.editMessagePayload
                                                     (Discord.userToken userData.auth)
@@ -5673,7 +5675,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 sessionId
                                 id
                                 (\session _ _ guild _ ->
-                                    case LocalState.memberIsEditTypingBackend id.currentUserId time id.channelId threadRoute guild of
+                                    case LocalState.discordMemberIsEditTypingBackend id.currentUserId time id.channelId threadRoute guild of
                                         Ok guild2 ->
                                             ( { model | discordGuilds = SeqDict.insert id.guildId guild2 model.discordGuilds }
                                             , Command.batch
@@ -5892,7 +5894,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 sessionId
                                 id
                                 (\_ userData _ guild _ ->
-                                    case LocalState.deleteMessageBackend id.currentUserId id.channelId threadRoute guild of
+                                    case LocalState.discordDeleteMessageBackend id.currentUserId id.channelId threadRoute guild of
                                         Ok ( guild2, channel ) ->
                                             ( { model | discordGuilds = SeqDict.insert id.guildId guild2 model.discordGuilds }
                                             , Command.batch
@@ -5945,7 +5947,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 oldChannel =
                                                     channel
                                             in
-                                            case LocalState.deleteMessageBackendHelperNoThread data.currentUserId messageId channel of
+                                            case LocalState.discordDeleteMessageBackendHelperNoThread data.currentUserId messageId channel of
                                                 Ok channel2 ->
                                                     ( { model
                                                         | discordDmChannels =
@@ -5960,7 +5962,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                             data.channelId
                                                             (Server_DeleteMessage guildOrDmId threadRoute |> ServerChange)
                                                             model
-                                                        , case OneToOne.first messageId oldChannel.linkedMessageIds of
+                                                        , case DiscordMessageLinks.first messageId oldChannel.linkedMessageIds of
                                                             Just discordMessageId ->
                                                                 Discord.deleteMessagePayload
                                                                     (Discord.userToken userData.auth)
@@ -6352,7 +6354,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     data.id.currentUserId
                                                     data.id.channelId
                                                     (if markMessagesAsViewed then
-                                                        DmChannel.latestMessageId dmChannel |> Just
+                                                        DmChannel.discordLatestMessageId dmChannel |> Just
 
                                                      else
                                                         Nothing
@@ -6365,7 +6367,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                     , Command.batch
                                         [ ViewDiscordDm
                                             data
-                                            (loadMessagesHelper dmChannel |> FilledInByBackend)
+                                            (discordLoadMessagesHelper dmChannel |> FilledInByBackend)
                                             |> Local_CurrentlyViewing { markMessagesAsViewed = markMessagesAsViewed }
                                             |> LocalChangeResponse changeId
                                             |> Lamdera.sendToFrontend clientId
@@ -6509,7 +6511,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                     data.id
                                                     (NoThreadWithMaybeMessage
                                                         (if markMessagesAsViewed then
-                                                            DmChannel.latestMessageId channel |> Just
+                                                            DmChannel.discordLatestMessageId channel |> Just
 
                                                          else
                                                             Nothing
@@ -6525,7 +6527,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                         [ ViewDiscordChannel
                                             data
                                             (FilledInByBackend
-                                                { messages = loadMessagesHelper channel
+                                                { messages = discordLoadMessagesHelper channel
                                                 , newUsers = getNewUsers connectionData data.id.guildId guild
                                                 }
                                             )
@@ -6555,7 +6557,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                         (if markMessagesAsViewed then
                                                             SeqDict.get data.id.threadId channel.threads
                                                                 |> Maybe.withDefault Thread.discordBackendInit
-                                                                |> DmChannel.latestThreadMessageId
+                                                                |> DmChannel.discordLatestThreadMessageId
                                                                 |> Just
 
                                                          else
@@ -6575,7 +6577,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                                 { messages =
                                                     SeqDict.get data.id.threadId channel.threads
                                                         |> Maybe.withDefault Thread.discordBackendInit
-                                                        |> loadMessagesHelper
+                                                        |> discordLoadMessagesHelper
                                                 , newUsers = getNewUsers connectionData data.id.guildId guild
                                                 }
                                             )
@@ -7043,7 +7045,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 id
                                 (\_ _ _ _ _ channel ->
                                     ( model
-                                    , handleMessagesRequest pageRequest channel
+                                    , discordHandleMessagesRequest pageRequest channel
                                         |> FilledInByBackend
                                         |> Local_Discord_LoadChannelMessages guildOrDmId pageRequest
                                         |> LocalChangeResponse changeId
@@ -7058,7 +7060,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                 data
                                 (\_ _ _ channel ->
                                     ( model
-                                    , handleMessagesRequest pageRequest channel
+                                    , discordHandleMessagesRequest pageRequest channel
                                         |> FilledInByBackend
                                         |> Local_Discord_LoadChannelMessages guildOrDmId pageRequest
                                         |> LocalChangeResponse changeId
@@ -7077,7 +7079,7 @@ updateFromFrontendWithTime time sessionId clientId msg model =
                                     ( model
                                     , SeqDict.get threadId channel.threads
                                         |> Maybe.withDefault Thread.discordBackendInit
-                                        |> handleMessagesRequest pageRequest
+                                        |> discordHandleMessagesRequest pageRequest
                                         |> FilledInByBackend
                                         |> Local_Discord_LoadThreadMessages guildOrDmId threadId pageRequest
                                         |> LocalChangeResponse changeId
@@ -11183,7 +11185,7 @@ threadRouteToDiscordMessageId :
 threadRouteToDiscordMessageId channelId channel threadRoute =
     case threadRoute of
         NoThreadWithMessage messageId ->
-            case OneToOne.first messageId channel.linkedMessageIds of
+            case DiscordMessageLinks.first messageId channel.linkedMessageIds of
                 Just discordMessageId ->
                     Just ( channelId, discordMessageId )
 
@@ -11191,9 +11193,9 @@ threadRouteToDiscordMessageId channelId channel threadRoute =
                     Nothing
 
         ViewThreadWithMessage threadId messageId ->
-            case ( SeqDict.get threadId channel.threads, OneToOne.first threadId channel.linkedMessageIds ) of
+            case ( SeqDict.get threadId channel.threads, DiscordMessageLinks.first threadId channel.linkedMessageIds ) of
                 ( Just thread, Just discordThreadId ) ->
-                    case OneToOne.first messageId thread.linkedMessageIds of
+                    case DiscordMessageLinks.first messageId thread.linkedMessageIds of
                         Just discordMessageId ->
                             Just ( Discord.idToUInt64 discordThreadId |> Discord.idFromUInt64, discordMessageId )
 
@@ -11251,6 +11253,47 @@ handleMessagesRequest pageRequest channel =
         |> List.indexedMap (\index message -> ( Id.fromInt (index + start), message ))
         |> SeqDict.fromList
         |> Thread.withRepliedToMessages channel.messages
+
+
+discordLoadMessagesHelper :
+    { a | messages : DiscordMessageArray messageId }
+    -> SeqDict (Id messageId) (DiscordMessageArray.DiscordMessage messageId)
+discordLoadMessagesHelper channel =
+    let
+        messageCount : Int
+        messageCount =
+            DiscordMessageArray.length channel.messages
+
+        indexStart : Int
+        indexStart =
+            max (messageCount - VisibleMessages.pageSize) 0
+    in
+    DiscordMessageArray.slice (Id.fromInt indexStart) (Id.fromInt messageCount) channel.messages
+        |> SeqDict.fromList
+        |> Thread.discordWithRepliedToMessages channel.messages
+
+
+discordHandleMessagesRequest :
+    PageRequest messageId
+    -> { b | messages : DiscordMessageArray messageId }
+    -> SeqDict (Id messageId) (DiscordMessageArray.DiscordMessage messageId)
+discordHandleMessagesRequest pageRequest channel =
+    let
+        ( start, end ) =
+            case pageRequest of
+                PageBefore oldestVisibleMessage ->
+                    ( max (Id.toInt oldestVisibleMessage - VisibleMessages.pageSize) 0
+                    , Id.toInt oldestVisibleMessage
+                    )
+
+                PageFrom firstNewMessage ->
+                    ( max (Id.toInt firstNewMessage) 0
+                    , Id.toInt firstNewMessage + VisibleMessages.pageSize
+                    )
+    in
+    DiscordMessageArray.slice (Id.fromInt start) (Id.fromInt end) channel.messages
+        |> SeqDict.fromList
+        |> Thread.discordWithRepliedToMessages channel.messages
 
 
 sendEditMessage :

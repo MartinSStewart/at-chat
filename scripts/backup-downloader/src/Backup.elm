@@ -24,6 +24,7 @@ import Bytes.Decode
 import ChannelExport
 import ChannelName
 import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
 import DiscordUserData exposing (DiscordUserData)
 import DmChannel exposing (BackendDmChannel, DiscordDmChannel)
 import DmChannelId exposing (DmChannelId)
@@ -649,7 +650,7 @@ foldDiscordDmChannel ( channelId, channel ) collected =
     let
         messageCount : Int
         messageCount =
-            IdArray.length channel.messages
+            DiscordMessageArray.length channel.messages
 
         -- A backup has no user viewing it, so the first member stands in for
         -- one. All that changes is which name the channel is labelled with;
@@ -722,7 +723,7 @@ foldDiscordGuild ( guildId, guild ) collected =
         , discordPicked =
             case
                 ( collected.discordGuildsSeen < guildsPerRun
-                , mostMessages guild.channels
+                , discordMostMessages guild.channels
                 )
             of
                 ( True, Just ( channelId, channel ) ) ->
@@ -756,6 +757,27 @@ mostMessages channels =
             case best of
                 Just ( _, bestSoFar ) ->
                     if IdArray.length channel.messages > IdArray.length bestSoFar.messages then
+                        Just ( channelId, channel )
+
+                    else
+                        best
+
+                Nothing ->
+                    Just ( channelId, channel )
+        )
+        Nothing
+        channels
+
+
+discordMostMessages :
+    SeqDict key { channel | messages : DiscordMessageArray messageId }
+    -> Maybe ( key, { channel | messages : DiscordMessageArray messageId } )
+discordMostMessages channels =
+    SeqDict.foldl
+        (\channelId channel best ->
+            case best of
+                Just ( _, bestSoFar ) ->
+                    if DiscordMessageArray.length channel.messages > DiscordMessageArray.length bestSoFar.messages then
                         Just ( channelId, channel )
 
                     else

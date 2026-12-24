@@ -39,6 +39,7 @@ module Message exposing
     , repliedToMatch
     , repliedToMessage
     , replyToMaybe
+    , storedFileHashes
     , threadRouteRepliedToMatches
     , threadRouteWithoutRepliedTo
     , toDecrypted
@@ -1211,3 +1212,37 @@ embedImageFormatCodec =
 posixCodec : Serialize.Codec e Time.Posix
 posixCodec =
     Serialize.map Time.millisToPosix Time.posixToMillis Serialize.int
+
+
+{-| The files a message holds on to, so that they aren't deleted as unused.
+-}
+storedFileHashes : Message messageId userId channelId -> List FileHash
+storedFileHashes message =
+    case message of
+        UserTextMessage data ->
+            FileStatus.storedFiles data.content.attachedFiles |> SeqDict.values |> List.map .fileHash
+
+        EncryptedUserTextMessage data ->
+            SeqSet.toList data.fileHashes
+
+        UserJoinedMessage _ _ _ _ ->
+            []
+
+        DeletedMessage _ ->
+            []
+
+        CallStarted callStarted ->
+            case callStarted.recordings of
+                Just recording ->
+                    case recording.zip of
+                        Just zip ->
+                            [ zip.fileHash ]
+
+                        Nothing ->
+                            []
+
+                Nothing ->
+                    []
+
+        GameStarted _ ->
+            []

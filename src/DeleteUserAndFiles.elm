@@ -4,6 +4,7 @@ import Array
 import Codec
 import CustomEmoji exposing (CustomEmojiData, CustomEmojiUrl(..))
 import Discord
+import DiscordMessageArray
 import DiscordSync
 import DiscordUserData exposing (DiscordUserData(..))
 import DmChannel exposing (BackendDmChannel)
@@ -376,7 +377,7 @@ usedFiles model =
         , SeqDict.values model.deletedGuilds |> List.concatMap (\deleted -> guildFiles deleted.guild)
         , SeqDict.values model.discordGuilds |> List.concatMap discordGuildFiles
         , SeqDict.values model.dmChannels |> List.concatMap dmChannelFiles
-        , SeqDict.values model.discordDmChannels |> List.concatMap (\dmChannel -> messagesFiles dmChannel.messages)
+        , SeqDict.values model.discordDmChannels |> List.concatMap (\dmChannel -> DiscordMessageArray.fileHashes dmChannel.messages)
         , SeqDict.values model.slackUsers |> List.filterMap slackUserIcon
         , SeqDict.values model.slackWorkspaces
             |> List.concatMap
@@ -442,8 +443,8 @@ discordGuildFiles guild =
     Maybe.Extra.toList guild.icon
         ++ List.concatMap
             (\channel ->
-                messagesFiles channel.messages
-                    ++ List.concatMap (\thread -> messagesFiles thread.messages) (SeqDict.values channel.threads)
+                DiscordMessageArray.fileHashes channel.messages
+                    ++ List.concatMap (\thread -> DiscordMessageArray.fileHashes thread.messages) (SeqDict.values channel.threads)
             )
             (SeqDict.values guild.channels)
 
@@ -457,44 +458,12 @@ dmChannelFiles dmChannel =
 
 messagesFiles : IdArray messageId (Message messageId userId channelId) -> List FileHash
 messagesFiles messages =
-    IdArray.toList messages |> List.concatMap messageFiles
+    IdArray.toList messages |> List.concatMap Message.storedFileHashes
 
 
 frontendMessagesFiles : MessageArray messageId userId channelId -> List FileHash
 frontendMessagesFiles messages =
-    MessageArray.toList messages |> List.concatMap (\( _, message ) -> messageFiles message)
-
-
-messageFiles : Message messageId userId channelId -> List FileHash
-messageFiles message =
-    case message of
-        UserTextMessage data ->
-            FileStatus.storedFiles data.content.attachedFiles |> SeqDict.values |> List.map .fileHash
-
-        EncryptedUserTextMessage data ->
-            SeqSet.toList data.fileHashes
-
-        UserJoinedMessage _ _ _ _ ->
-            []
-
-        DeletedMessage _ ->
-            []
-
-        CallStarted callStarted ->
-            case callStarted.recordings of
-                Just recording ->
-                    case recording.zip of
-                        Just zip ->
-                            [ zip.fileHash ]
-
-                        Nothing ->
-                            []
-
-                Nothing ->
-                    []
-
-        GameStarted _ ->
-            []
+    MessageArray.toList messages |> List.concatMap (\( _, message ) -> Message.storedFileHashes message)
 
 
 gameFiles : Game.BackendGameData -> List FileHash

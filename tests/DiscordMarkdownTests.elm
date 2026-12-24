@@ -2,6 +2,7 @@ module DiscordMarkdownTests exposing (test)
 
 import CustomEmoji exposing (EmojiName)
 import Discord
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import Effect.Time as Time
 import Expect
 import Fuzz
@@ -660,11 +661,11 @@ channelId =
 {-| A channel with a thread hanging off of its message 137748026084163599, which is also the
 thread's id on Discord.
 -}
-channelWithThread : SeqDict.SeqDict (Discord.Id Discord.ChannelId) { linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId) }
+channelWithThread : SeqDict.SeqDict (Discord.Id Discord.ChannelId) { linkedMessageIds : DiscordMessageLinks ChannelMessageId }
 channelWithThread =
     SeqDict.singleton
         channelId
-        { linkedMessageIds = OneToOne.singleton (Unsafe.uint64 "137748026084163599" |> Discord.idFromUInt64) (Id.fromInt 5) }
+        { linkedMessageIds = DiscordMessageLinks.singleton (Unsafe.uint64 "137748026084163599" |> Discord.idFromUInt64) (Id.fromInt 5) }
 
 
 discordSpecificTests : Test

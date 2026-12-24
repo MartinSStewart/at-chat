@@ -12,6 +12,8 @@ import Bytes exposing (Bytes)
 import Bytes.Decode
 import Bytes.Encode
 import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks
 import DmChannel exposing (BackendDmChannel, DiscordDmChannel)
 import DmChannelId exposing (DmChannelId)
 import Expect
@@ -20,7 +22,6 @@ import IdArray
 import LocalState
 import Message exposing (Message(..))
 import NonemptyDict
-import OneToOne
 import Pages.Admin
 import SeqDict exposing (SeqDict)
 import Set
@@ -271,9 +272,9 @@ discordDmChannelsWithMessageCounts messageCounts =
     List.map
         (\messageCount ->
             ( Discord.idFromUInt64 (UInt64.fromInt messageCount)
-            , { messages = messages messageCount
+            , { messages = discordMessages messageCount
               , lastTypedAt = SeqDict.empty
-              , linkedMessageIds = OneToOne.empty
+              , linkedMessageIds = DiscordMessageLinks.empty
               , members = NonemptyDict.singleton unsafeUserId { messagesSent = messageCount }
               , dateDividerDrawings = SeqDict.empty
               }
@@ -296,6 +297,13 @@ messages count =
     List.range 1 count
         |> List.map (\index -> DeletedMessage (Time.millisToPosix index))
         |> IdArray.fromList
+
+
+discordMessages : Int -> DiscordMessageArray messageId
+discordMessages count =
+    List.range 1 count
+        |> List.map (\index -> DeletedMessage (Time.millisToPosix index))
+        |> DiscordMessageArray.fromList
 
 
 dmReference : Int -> Int -> String

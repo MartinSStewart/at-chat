@@ -1,13 +1,13 @@
 module DiscordGuildMessageLimit exposing (maxMessages, minMessagesPerConversation, trim)
 
-import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import Effect.Time as Time
 import Id exposing (ChannelMessageId, Id)
-import IdArray exposing (IdArray)
 import LocalState exposing (DiscordBackendChannel, DiscordBackendGuild)
 import Message exposing (Message(..))
-import OneToOne exposing (OneToOne)
 import SeqDict exposing (SeqDict)
+import SeqSet exposing (SeqSet)
 import Thread exposing (DiscordBackendThread)
 
 
@@ -33,6 +33,10 @@ minMessagesPerConversation =
 left, or every channel and thread is down to its minMessagesPerConversation newest. This
 only happens on our side, nothing is deleted on Discord.
 
+Messages are trimmed a whole `DiscordMessageArray` chunk at a time, going by the newest message
+in each chunk, so that deciding what to trim doesn't decode anything. A chunk is only trimmed
+once all of it is older than the newest minMessagesPerConversation of its conversation.
+
 The Discord message ids of trimmed messages are forgotten too, so Discord edits, deletes and
 reactions for those messages are ignored. Thread starters keep theirs since that's how new
 messages in the thread find it.
@@ -41,7 +45,7 @@ messages in the thread find it.
 trim : DiscordBackendGuild -> DiscordBackendGuild
 trim guild =
     let
-        counts : { count : Int, trimmable : List Int }
+        counts : { count : Int, trimmable : List { newestCreatedAt : Int, liveCount : Int } }
         counts =
             SeqDict.foldl
                 (\_ channel counts2 ->
@@ -58,7 +62,7 @@ trim guild =
             counts.count - maxMessages
     in
     if excess > 0 then
-        case List.sort counts.trimmable |> List.drop (min excess (List.length counts.trimmable) - 1) |> List.head of
+        case findCutoff excess (List.sortBy .newestCreatedAt counts.trimmable) of
             Just cutoff ->
                 { guild | channels = SeqDict.map (\_ channel -> trimChannel cutoff channel) guild.channels }
 
@@ -69,47 +73,73 @@ trim guild =
         guild
 
 
-{-| Counts the messages that aren't deleted, and collects the creation times of the ones that
-are allowed to be trimmed.
+{-| The creation time of the newest message in the last chunk that needs to go, oldest chunks
+first, for at least `excess` messages to be trimmed. If there aren't enough trimmable chunks,
+all of them go.
 -}
+findCutoff : Int -> List { newestCreatedAt : Int, liveCount : Int } -> Maybe Int
+findCutoff excess trimmable =
+    case trimmable of
+        chunk :: rest ->
+            if chunk.liveCount >= excess || List.isEmpty rest then
+                Just chunk.newestCreatedAt
+
+            else
+                findCutoff (excess - chunk.liveCount) rest
+
+        [] ->
+            Nothing
+
+
 addCounts :
-    IdArray messageId (Message messageId userId channelId)
-    -> { count : Int, trimmable : List Int }
-    -> { count : Int, trimmable : List Int }
+    DiscordMessageArray messageId
+    -> { count : Int, trimmable : List { newestCreatedAt : Int, liveCount : Int } }
+    -> { count : Int, trimmable : List { newestCreatedAt : Int, liveCount : Int } }
 addCounts messages counts =
-    { count =
-        IdArray.foldl
-            (\message count ->
-                if Message.isDeleted message then
-                    count
-
-                else
-                    count + 1
-            )
-            counts.count
-            messages
+    { count = counts.count + DiscordMessageArray.liveCount messages
     , trimmable =
-        IdArray.foldl
-            (\message trimmable ->
-                if Message.isDeleted message then
-                    trimmable
+        List.foldl
+            (\( _, chunk ) trimmable ->
+                if chunk.liveCount > 0 then
+                    { newestCreatedAt = Time.posixToMillis chunk.newestCreatedAt, liveCount = chunk.liveCount }
+                        :: trimmable
 
                 else
-                    Time.posixToMillis (Message.createdAt message) :: trimmable
+                    trimmable
             )
             counts.trimmable
-            (unprotectedMessages messages)
+            (unprotectedChunks messages)
     }
 
 
-{-| Everything but the newest minMessagesPerConversation. Ids stay the same since it starts at 0.
+{-| The chunks that hold none of the newest minMessagesPerConversation messages, along with the
+id of each one's first message.
 -}
-unprotectedMessages : IdArray messageId a -> IdArray messageId a
-unprotectedMessages messages =
-    IdArray.slice
-        (Id.fromInt 0)
-        (Id.fromInt (max 0 (IdArray.length messages - minMessagesPerConversation)))
-        messages
+unprotectedChunks : DiscordMessageArray messageId -> List ( Id messageId, DiscordMessageArray.Chunk messageId )
+unprotectedChunks messages =
+    let
+        protectedFrom : Int
+        protectedFrom =
+            DiscordMessageArray.length messages - minMessagesPerConversation
+    in
+    List.filter
+        (\( firstId, _ ) -> Id.toInt firstId + DiscordMessageArray.chunkSize <= protectedFrom)
+        (DiscordMessageArray.chunks messages)
+
+
+{-| The first message id of every chunk that the cutoff trims.
+-}
+chunksToTrim : Int -> DiscordMessageArray messageId -> List (Id messageId)
+chunksToTrim cutoff messages =
+    List.filterMap
+        (\( firstId, chunk ) ->
+            if chunk.liveCount > 0 && Time.posixToMillis chunk.newestCreatedAt <= cutoff then
+                Just firstId
+
+            else
+                Nothing
+        )
+        (unprotectedChunks messages)
 
 
 trimChannel : Int -> DiscordBackendChannel -> DiscordBackendChannel
@@ -119,111 +149,99 @@ trimChannel cutoff channel =
         threads =
             SeqDict.map (\_ thread -> trimThread cutoff thread) channel.threads
     in
-    if hasMessagesToTrim cutoff channel.messages then
-        { channel
-            | messages = trimMessages cutoff channel.messages
-            , linkedMessageIds =
-                removeLinks
-                    cutoff
-                    (\messageId -> SeqDict.member messageId channel.threads)
-                    channel.messages
-                    channel.linkedMessageIds
-            , threads = threads
-        }
+    case chunksToTrim cutoff channel.messages of
+        [] ->
+            { channel | threads = threads }
 
-    else
-        { channel | threads = threads }
+        trimmed ->
+            { channel
+                | messages = List.foldl trimChunk channel.messages trimmed
+                , linkedMessageIds =
+                    removeLinks
+                        (\messageId -> SeqDict.member messageId channel.threads)
+                        trimmed
+                        channel.linkedMessageIds
+                , threads = threads
+            }
 
 
 trimThread : Int -> DiscordBackendThread -> DiscordBackendThread
 trimThread cutoff thread =
-    if hasMessagesToTrim cutoff thread.messages then
-        { thread
-            | messages = trimMessages cutoff thread.messages
-            , linkedMessageIds = removeLinks cutoff (\_ -> False) thread.messages thread.linkedMessageIds
-        }
+    case chunksToTrim cutoff thread.messages of
+        [] ->
+            thread
 
-    else
-        thread
-
-
-hasMessagesToTrim : Int -> IdArray messageId (Message messageId userId channelId) -> Bool
-hasMessagesToTrim cutoff messages =
-    IdArray.foldl
-        (\message hasOld ->
-            hasOld || (Time.posixToMillis (Message.createdAt message) <= cutoff && not (Message.isDeleted message))
-        )
-        False
-        (unprotectedMessages messages)
+        trimmed ->
+            { thread
+                | messages = List.foldl trimChunk thread.messages trimmed
+                , linkedMessageIds = removeLinks (\_ -> False) trimmed thread.linkedMessageIds
+            }
 
 
-trimMessages :
-    Int
-    -> IdArray messageId (Message messageId userId channelId)
-    -> IdArray messageId (Message messageId userId channelId)
-trimMessages cutoff messages =
-    IdArray.map
-        (\messageId message ->
-            if isTrimmed cutoff messages messageId message && not (Message.isDeleted message) then
-                DeletedMessage (Message.createdAt message)
+trimChunk : Id messageId -> DiscordMessageArray messageId -> DiscordMessageArray messageId
+trimChunk firstId messages =
+    DiscordMessageArray.mapChunk
+        firstId
+        (\_ message ->
+            if Message.isDeleted message then
+                message
 
             else
-                message
+                DeletedMessage (Message.createdAt message)
         )
         messages
 
 
-{-| Whether a message is old enough to go. Already deleted messages count too, since their
-links go along with the trimmed ones.
--}
-isTrimmed : Int -> IdArray messageId (Message messageId userId channelId) -> Id messageId -> Message messageId userId channelId -> Bool
-isTrimmed cutoff messages messageId message =
-    (Id.toInt messageId < IdArray.length messages - minMessagesPerConversation)
-        && (Time.posixToMillis (Message.createdAt message) <= cutoff)
+{-| Forgets the Discord message ids of the messages in the trimmed chunks, unless keepLink says
+otherwise. Already deleted messages lose theirs too.
 
-
-{-| Forgets the Discord message ids of trimmed messages, unless keepLink says otherwise.
-
-Removing a link one at a time is slow on a big OneToOne, so a channel that loses most of its
-messages (the first trim of a big guild) rebuilds it from the links it keeps instead. Rebuilding
-is slow when only a few are removed though, which is what every hourly trim after that does.
+Removing a link one at a time is slow on a big `SeqDict`, so a conversation that loses most of
+its messages (the first trim of a big guild) rebuilds it from the links it keeps instead.
+Rebuilding is slow when only a few are removed though, which is what every hourly trim after
+that does.
 
 -}
 removeLinks :
-    Int
-    -> (Id messageId -> Bool)
-    -> IdArray messageId (Message messageId userId channelId)
-    -> OneToOne (Discord.Id Discord.MessageId) (Id messageId)
-    -> OneToOne (Discord.Id Discord.MessageId) (Id messageId)
-removeLinks cutoff keepLink messages linkedMessageIds =
+    (Id messageId -> Bool)
+    -> List (Id messageId)
+    -> DiscordMessageLinks messageId
+    -> DiscordMessageLinks messageId
+removeLinks keepLink trimmedChunks linkedMessageIds =
     let
         toRemove : List (Id messageId)
         toRemove =
-            IdArray.foldlWithId
-                (\messageId message list ->
-                    if Time.posixToMillis (Message.createdAt message) <= cutoff && not (keepLink messageId) then
-                        messageId :: list
+            List.concatMap
+                (\firstId ->
+                    List.range (Id.toInt firstId) (Id.toInt firstId + DiscordMessageArray.chunkSize - 1)
+                        |> List.filterMap
+                            (\index ->
+                                let
+                                    messageId : Id messageId
+                                    messageId =
+                                        Id.fromInt index
+                                in
+                                if not (keepLink messageId) && DiscordMessageLinks.memberSecond messageId linkedMessageIds then
+                                    Just messageId
 
-                    else
-                        list
+                                else
+                                    Nothing
+                            )
                 )
-                []
-                (unprotectedMessages messages)
+                trimmedChunks
     in
-    if List.length toRemove * 2 > OneToOne.size linkedMessageIds then
-        OneToOne.toList linkedMessageIds
-            |> List.filter (\( _, messageId ) -> keepLink messageId || not (isLinkTrimmed cutoff messages messageId))
-            |> OneToOne.fromList
+    if List.length toRemove * 2 > DiscordMessageLinks.size linkedMessageIds then
+        let
+            trimmedChunkIndexes : SeqSet Int
+            trimmedChunkIndexes =
+                List.map (\firstId -> Id.toInt firstId // DiscordMessageArray.chunkSize) trimmedChunks |> SeqSet.fromList
+        in
+        DiscordMessageLinks.toList linkedMessageIds
+            |> List.filter
+                (\( _, messageId ) ->
+                    keepLink messageId
+                        || not (SeqSet.member (Id.toInt messageId // DiscordMessageArray.chunkSize) trimmedChunkIndexes)
+                )
+            |> DiscordMessageLinks.fromList
 
     else
-        List.foldl OneToOne.removeSecond linkedMessageIds toRemove
-
-
-isLinkTrimmed : Int -> IdArray messageId (Message messageId userId channelId) -> Id messageId -> Bool
-isLinkTrimmed cutoff messages messageId =
-    case IdArray.get messageId messages of
-        Just message ->
-            isTrimmed cutoff messages messageId message
-
-        Nothing ->
-            True
+        List.foldl DiscordMessageLinks.removeSecond linkedMessageIds toRemove

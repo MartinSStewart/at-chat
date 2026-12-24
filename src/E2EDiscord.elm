@@ -10,6 +10,7 @@ import ChannelName
 import Codec
 import CustomEmoji exposing (CustomEmojiData)
 import Discord
+import DiscordMessageArray
 import DiscordUserData
 import Drawing
 import Duration
@@ -24,7 +25,6 @@ import Frontend
 import GuildName
 import Html.Attributes
 import Id exposing (AnyGuildOrDmId(..), DiscordGuildOrDmId(..), GuildOrDmId(..), ThreadRoute(..), ThreadRouteWithMaybeMessage(..))
-import IdArray
 import Iso8601
 import Json.Decode
 import Json.Encode
@@ -881,7 +881,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                                     Just guild ->
                                         case SeqDict.get checkGuildVisibleMessageCountChannelId guild.channels of
                                             Just channel ->
-                                                case IdArray.last channel.messages of
+                                                case DiscordMessageArray.last channel.messages of
                                                     Just message ->
                                                         Message.reactionEmojis message |> SeqDict.keys |> Ok
 
@@ -2266,7 +2266,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                     (\data ->
                         case SeqDict.get kessDmChannelId (E2EHelper.unwrapBackend data.backend).discordDmChannels of
                             Just dmChannel ->
-                                case IdArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend) of
+                                case DiscordMessageArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend) of
                                     [ "Old DM message" ] ->
                                         Ok ()
 
@@ -2773,7 +2773,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                                 Just guild ->
                                     case SeqDict.get E2EHelper.botTestGuild_ChannelA guild.channels of
                                         Just channel ->
-                                            case IdArray.length channel.messages of
+                                            case DiscordMessageArray.length channel.messages of
                                                 1 ->
                                                     Ok ()
 
@@ -2823,7 +2823,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                                 Just guild ->
                                     case SeqDict.get E2EHelper.botTestGuild_ChannelA guild.channels of
                                         Just channel ->
-                                            case IdArray.length channel.messages of
+                                            case DiscordMessageArray.length channel.messages of
                                                 2 ->
                                                     Ok ()
 
@@ -3606,7 +3606,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                                 |> Maybe.andThen (\guild -> SeqDict.get E2EHelper.privateDiscordChannelId guild.channels)
                         of
                             Just channel ->
-                                if IdArray.length channel.messages >= 1 then
+                                if DiscordMessageArray.length channel.messages >= 1 then
                                     Ok ()
 
                                 else
@@ -4468,7 +4468,7 @@ discordTests normalConfig discordOp0Ready discordOp0ReadySupplemental =
                     (\data ->
                         case SeqDict.get kessDmChannelId (E2EHelper.unwrapBackend data.backend).discordDmChannels of
                             Just dmChannel ->
-                                case IdArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend) of
+                                case DiscordMessageArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend) of
                                     [ "Old DM message", "DM sent while away" ] ->
                                         Ok ()
 
@@ -5626,7 +5626,7 @@ checkDiscordChannelMessages channelName channelId expected =
                     let
                         actual : List String
                         actual =
-                            IdArray.toList channel.messages |> List.map (discordMessageToString data.backend)
+                            DiscordMessageArray.toList channel.messages |> List.map (discordMessageToString data.backend)
                     in
                     if actual == expected then
                         Ok ()
@@ -5683,7 +5683,7 @@ checkDiscordChannelThreads channelName channelId expected =
                             List.map
                                 (\( threadId, thread ) ->
                                     ( Id.toInt threadId
-                                    , IdArray.toList thread.messages |> List.map (discordMessageToString data.backend)
+                                    , DiscordMessageArray.toList thread.messages |> List.map (discordMessageToString data.backend)
                                     )
                                 )
                                 (SeqDict.toList channel.threads)
@@ -5716,11 +5716,11 @@ lastDiscordGuildMessageId backend =
             |> Maybe.andThen (\guild -> SeqDict.get E2EHelper.botTestGuild_ChannelA guild.channels)
     of
         Just channel ->
-            if IdArray.isEmpty channel.messages then
+            if DiscordMessageArray.isEmpty channel.messages then
                 Nothing
 
             else
-                Id.fromInt (IdArray.length channel.messages - 1) |> Just
+                Id.fromInt (DiscordMessageArray.length channel.messages - 1) |> Just
 
         Nothing ->
             Nothing
@@ -5823,7 +5823,7 @@ checkKessDmMessages expected =
                     let
                         actual : List String
                         actual =
-                            IdArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend)
+                            DiscordMessageArray.toList dmChannel.messages |> List.map (discordMessageToString data.backend)
                     in
                     if actual == expected then
                         Ok ()
@@ -5859,9 +5859,9 @@ lastDiscordDmMessage : E2EHelper.BackendModel2 -> Maybe ( Id.Id Id.ChannelMessag
 lastDiscordDmMessage backend =
     case SeqDict.get discordDmChannelId (E2EHelper.unwrapBackend backend).discordDmChannels of
         Just channel ->
-            case IdArray.last channel.messages of
+            case DiscordMessageArray.last channel.messages of
                 Just message ->
-                    Just ( Id.fromInt (IdArray.length channel.messages - 1), message )
+                    Just ( Id.fromInt (DiscordMessageArray.length channel.messages - 1), message )
 
                 Nothing ->
                     Nothing

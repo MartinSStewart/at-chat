@@ -9,6 +9,8 @@ import Bytes exposing (Bytes)
 import Bytes.Decode
 import ChannelDescription
 import Discord
+import DiscordMessageArray
+import DiscordMessageLinks
 import DmChannel exposing (DiscordDmChannel)
 import DmChannelId
 import Expect
@@ -18,7 +20,6 @@ import IdArray
 import LocalState exposing (BackendChannel, BackendGuild, ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild)
 import MembersAndOwner
 import NonemptyDict
-import OneToOne
 import Pages.Admin
 import SeqDict
 import SeqSet
@@ -216,9 +217,9 @@ discordChannel =
     { name = Unsafe.channelName "discord-channel"
     , description = ChannelDescription.empty
     , isForum = False
-    , messages = IdArray.empty
+    , messages = DiscordMessageArray.empty
     , status = ChannelActive
-    , linkedMessageIds = OneToOne.empty
+    , linkedMessageIds = DiscordMessageLinks.empty
     , threads = SeqDict.empty
     , dateDividerDrawings = SeqDict.empty
     , permissionOverwrites = []
@@ -229,9 +230,9 @@ discordChannel =
 
 discordDmChannel : DiscordDmChannel
 discordDmChannel =
-    { messages = IdArray.empty
+    { messages = DiscordMessageArray.empty
     , lastTypedAt = SeqDict.empty
-    , linkedMessageIds = OneToOne.empty
+    , linkedMessageIds = DiscordMessageLinks.empty
     , members = NonemptyDict.singleton (discordId 0) { messagesSent = 0 }
     , dateDividerDrawings = SeqDict.empty
     }

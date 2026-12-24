@@ -4,15 +4,15 @@ import ChannelDescription
 import ChannelName exposing (ChannelName)
 import Discord
 import DiscordGuildMessageLimit
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import Expect
 import GuildName exposing (GuildName)
 import Id exposing (ChannelMessageId, Id)
-import IdArray exposing (IdArray)
 import List.Nonempty exposing (Nonempty(..))
 import LocalState exposing (ChannelStatus(..), DiscordBackendChannel, DiscordBackendGuild)
 import MembersAndOwner
 import Message exposing (Message(..), RepliedTo(..))
-import OneToOne exposing (OneToOne)
 import RichText exposing (RichText(..))
 import SeqDict
 import SeqSet
@@ -34,19 +34,19 @@ tests =
                         guildWith (DiscordGuildMessageLimit.maxMessages - 3) 3 0
                 in
                 DiscordGuildMessageLimit.trim guild |> Expect.equal guild
-        , test "A guild past the limit loses its oldest messages across channels and threads" <|
+        , test "A guild past the limit loses its oldest chunks across channels and threads" <|
             \_ ->
                 let
                     -- The thread's messages are the oldest, then channel A and B take turns. The
-                    -- thread and B can only lose the 3 messages they have past the newest
-                    -- minMessagesPerConversation, so trimming 6 takes the thread's first three,
-                    -- A's first two and B's first one.
+                    -- thread only has one chunk past its newest minMessagesPerConversation, so
+                    -- after that A's first chunk goes, even though the thread's second chunk is older.
+                    threadCount : Int
+                    threadCount =
+                        DiscordGuildMessageLimit.minMessagesPerConversation + DiscordMessageArray.chunkSize
+
                     guild : DiscordBackendGuild
                     guild =
-                        guildWith
-                            (DiscordGuildMessageLimit.maxMessages - 2 * DiscordGuildMessageLimit.minMessagesPerConversation)
-                            (DiscordGuildMessageLimit.minMessagesPerConversation + 3)
-                            (DiscordGuildMessageLimit.minMessagesPerConversation + 3)
+                        guildWith (DiscordGuildMessageLimit.maxMessages - threadCount - 5 + DiscordMessageArray.chunkSize + 1) 5 threadCount
 
                     guild2 : DiscordBackendGuild
                     guild2 =
@@ -55,48 +55,43 @@ tests =
                     channelA : Maybe DiscordBackendChannel
                     channelA =
                         SeqDict.get (discordId 1) guild2.channels
-
-                    channelB : Maybe DiscordBackendChannel
-                    channelB =
-                        SeqDict.get (discordId 2) guild2.channels
                 in
                 Expect.all
-                    [ \_ -> liveMessageCount guild2 |> Expect.equal DiscordGuildMessageLimit.maxMessages
+                    [ \_ ->
+                        liveMessageCount guild2
+                            |> Expect.equal (DiscordGuildMessageLimit.maxMessages + DiscordMessageArray.chunkSize + 1 - 2 * DiscordMessageArray.chunkSize)
                     , \_ ->
-                        Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 1, 2 ]) channelA
+                        Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 63, 64 ]) channelA
                             |> Expect.equal (Just [ True, True, False ])
                     , \_ ->
-                        Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 1 ]) channelB
-                            |> Expect.equal (Just [ True, False ])
-                    , \_ ->
                         Maybe.andThen (\channel -> SeqDict.get (Id.fromInt 0) channel.threads) channelA
-                            |> Maybe.map (\thread -> ( List.map (isDeletedAt thread.messages) [ 0, 1, 2, 3 ], OneToOne.size thread.linkedMessageIds ))
-                            |> Expect.equal (Just ( [ True, True, True, False ], DiscordGuildMessageLimit.minMessagesPerConversation ))
+                            |> Maybe.map
+                                (\thread ->
+                                    ( List.map (isDeletedAt thread.messages) [ 0, 63, 64, 127 ]
+                                    , DiscordMessageLinks.size thread.linkedMessageIds
+                                    )
+                                )
+                            |> Expect.equal (Just ( [ True, True, False, False ], DiscordGuildMessageLimit.minMessagesPerConversation ))
                     , \_ ->
                         Maybe.map
                             (\channel ->
-                                [ OneToOne.memberSecond (Id.fromInt 0) channel.linkedMessageIds
-                                , OneToOne.memberSecond (Id.fromInt 1) channel.linkedMessageIds
-                                , OneToOne.memberSecond (Id.fromInt 2) channel.linkedMessageIds
+                                [ DiscordMessageLinks.memberSecond (Id.fromInt 0) channel.linkedMessageIds
+                                , DiscordMessageLinks.memberSecond (Id.fromInt 1) channel.linkedMessageIds
+                                , DiscordMessageLinks.memberSecond (Id.fromInt 63) channel.linkedMessageIds
+                                , DiscordMessageLinks.memberSecond (Id.fromInt 64) channel.linkedMessageIds
                                 ]
                             )
                             channelA
-                            |> Expect.equal (Just [ True, False, True ])
+                            |> Expect.equal (Just [ True, False, False, True ])
                     , \_ ->
-                        Maybe.map
-                            (\channel ->
-                                [ OneToOne.memberSecond (Id.fromInt 0) channel.linkedMessageIds
-                                , OneToOne.memberSecond (Id.fromInt 1) channel.linkedMessageIds
-                                ]
-                            )
-                            channelB
-                            |> Expect.equal (Just [ False, True ])
+                        SeqDict.get (discordId 2) guild2.channels
+                            |> Maybe.map (\channel -> ( liveCount channel.messages, DiscordMessageLinks.size channel.linkedMessageIds ))
+                            |> Expect.equal (Just ( 5, 5 ))
                     ]
                     ()
-        , test "Channels and threads keep their newest messages even when that leaves the guild past the limit" <|
+        , test "Messages are trimmed a whole chunk at a time" <|
             \_ ->
                 let
-                    -- B's messages are interleaved with A's oldest, but B is too small to lose any
                     guild : DiscordBackendGuild
                     guild =
                         guildWith DiscordGuildMessageLimit.maxMessages 5 0
@@ -106,15 +101,12 @@ tests =
                         DiscordGuildMessageLimit.trim guild
                 in
                 Expect.all
-                    [ \_ -> liveMessageCount guild2 |> Expect.equal DiscordGuildMessageLimit.maxMessages
+                    [ \_ -> liveMessageCount guild2 |> Expect.equal (DiscordGuildMessageLimit.maxMessages + 5 - DiscordMessageArray.chunkSize)
                     , \_ ->
                         SeqDict.get (discordId 1) guild2.channels
-                            |> Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 4, 5 ])
+                            |> Maybe.map (\channel -> List.map (isDeletedAt channel.messages) [ 0, 63, 64 ])
                             |> Expect.equal (Just [ True, True, False ])
-                    , \_ ->
-                        SeqDict.get (discordId 2) guild2.channels
-                            |> Maybe.map (\channel -> ( liveCount channel.messages, OneToOne.size channel.linkedMessageIds ))
-                            |> Expect.equal (Just ( 5, 5 ))
+                    , \_ -> DiscordGuildMessageLimit.trim guild2 |> Expect.equal guild2
                     ]
                     ()
         ]
@@ -154,7 +146,7 @@ channelWith createdAts threads =
     { name = channelName
     , description = ChannelDescription.empty
     , isForum = False
-    , messages = List.map message createdAts |> IdArray.fromList
+    , messages = List.map message createdAts |> DiscordMessageArray.fromList
     , status = ChannelActive
     , linkedMessageIds = links createdAts
     , threads = threads
@@ -167,15 +159,15 @@ channelWith createdAts threads =
 
 threadWith : List Int -> DiscordBackendThread
 threadWith createdAts =
-    { messages = List.map message createdAts |> IdArray.fromList
+    { messages = List.map message createdAts |> DiscordMessageArray.fromList
     , linkedMessageIds = links createdAts
     , dateDividerDrawings = SeqDict.empty
     }
 
 
-links : List Int -> OneToOne (Discord.Id Discord.MessageId) (Id messageId)
+links : List Int -> DiscordMessageLinks messageId
 links createdAts =
-    List.indexedMap (\index createdAt -> ( discordId createdAt, Id.fromInt index )) createdAts |> OneToOne.fromList
+    List.indexedMap (\index createdAt -> ( discordId createdAt, Id.fromInt index )) createdAts |> DiscordMessageLinks.fromList
 
 
 message : Int -> Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
@@ -190,9 +182,9 @@ message createdAt =
         |> UserTextMessage
 
 
-isDeletedAt : IdArray messageId (Message messageId userId channelId) -> Int -> Bool
+isDeletedAt : DiscordMessageArray messageId -> Int -> Bool
 isDeletedAt messages index =
-    case IdArray.get (Id.fromInt index) messages of
+    case DiscordMessageArray.get (Id.fromInt index) messages of
         Just message2 ->
             Message.isDeleted message2
 
@@ -213,9 +205,9 @@ liveMessageCount guild =
         guild.channels
 
 
-liveCount : IdArray messageId (Message messageId userId channelId) -> Int
+liveCount : DiscordMessageArray messageId -> Int
 liveCount messages =
-    IdArray.foldl
+    DiscordMessageArray.foldl
         (\message2 count ->
             if Message.isDeleted message2 then
                 count

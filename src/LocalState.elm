@@ -57,7 +57,6 @@ module LocalState exposing
     , addReactionEmoji
     , addReactionEmojiFrontend
     , addReactionEmojiFrontendHelper
-    , addReactionEmojiHelper
     , announcementChannel
     , banMember
     , callEndedText
@@ -90,10 +89,12 @@ module LocalState exposing
     , deleteForumPostFrontend
     , deleteMessageBackend
     , deleteMessageBackendHelper
-    , deleteMessageBackendHelperNoThread
     , deleteMessageFrontend
     , deleteMessageFrontendHelper
     , deleteMessageFrontendNoThread
+    , discordAddEmbedBackend
+    , discordAddReactionEmoji
+    , discordAddReactionEmojiHelper
     , discordAnnouncementChannel
     , discordCategoriesInUse
     , discordChannelMentions
@@ -101,24 +102,34 @@ module LocalState exposing
     , discordChannelReloadMessages
     , discordChannelToFrontend
     , discordChannelsInDiscordOrder
+    , discordDeleteMessageBackend
+    , discordDeleteMessageBackendHelperNoThread
     , discordDmChannelWithUser
     , discordDmForgetEditTyping
     , discordDmMemberIsEditTypingBackend
     , discordDmMemberIsEditTypingFrontend
     , discordDmMemberIsTyping
+    , discordDrawingHandleChangeHelperBackend
+    , discordDrawingHandleChangeNoThreadBackend
+    , discordEditMessageHelper
+    , discordEditMessageHelperNoThread
     , discordGuildAvailableStickersAndCustomEmojis
     , discordGuildChannelMentions
+    , discordGuildChannelNames
     , discordGuildOrDmIdToLatestMessages
     , discordGuildOrDmIdToMessage
+    , discordMemberIsEditTypingBackend
+    , discordRemoveReactionEmoji
+    , discordRemoveReactionEmojiHelper
     , discordTopicToDescription
     , discordTypingIn
+    , discordUsersMentionedOrRepliedToBackend
     , dmForgetEditTyping
     , dmMemberIsEditTypingBackend
     , dmMemberIsEditTypingFrontend
     , dmMemberIsTyping
     , drawingHandleChangeFrontend
     , drawingHandleChangeHelperBackend
-    , drawingHandleChangeNoThreadBackend
     , drawingHandleDateDivider
     , editChannel
     , editEncryptedMessageFrontendHelper
@@ -127,7 +138,6 @@ module LocalState exposing
     , editMessageFrontendHelper
     , editMessageFrontendHelperNoThread
     , editMessageHelper
-    , editMessageHelperNoThread
     , finishedUploadingCallRecordingBackend
     , finishedUploadingCallRecordingFrontend
     , forgetEditTyping
@@ -175,7 +185,6 @@ module LocalState exposing
     , removeReactionEmoji
     , removeReactionEmojiFrontend
     , removeReactionEmojiFrontendHelper
-    , removeReactionEmojiHelper
     , routeToViewing
     , sentEnoughDiscordDmMessages
     , setDmE2ee
@@ -201,6 +210,8 @@ import ChannelDescription exposing (ChannelDescription)
 import ChannelName exposing (ChannelName)
 import Date exposing (Date)
 import Discord exposing (OptionalData)
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import DiscordUserData exposing (DiscordUserLoadingData)
 import DmChannel exposing (DiscordDmChannel, DiscordFrontendDmChannel, FrontendDmChannel)
 import DmChannelId exposing (DmChannelId, GuildOrFullDmId(..))
@@ -459,9 +470,9 @@ type alias DiscordBackendChannel =
     { name : ChannelName
     , description : ChannelDescription
     , isForum : Bool
-    , messages : IdArray ChannelMessageId (Message ChannelMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    , messages : DiscordMessageArray ChannelMessageId
     , status : ChannelStatus
-    , linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId)
+    , linkedMessageIds : DiscordMessageLinks ChannelMessageId
     , threads : SeqDict (Id ChannelMessageId) DiscordBackendThread
     , dateDividerDrawings : SeqDict Date (Drawing (Discord.Id Discord.UserId))
     , permissionOverwrites : List Discord.Overwrite
@@ -877,6 +888,45 @@ guildChannelNames timezone users channels =
         channels
 
 
+discordGuildChannelNames :
+    Time.Zone
+    -> SeqDict (Discord.Id Discord.UserId) { a | name : PersonName }
+    ->
+        SeqDict
+            (Discord.Id Discord.ChannelId)
+            { b
+                | name : ChannelName
+                , messages : DiscordMessageArray ChannelMessageId
+                , threads : SeqDict (Id ChannelMessageId) c
+            }
+    -> SeqDict ( Discord.Id Discord.ChannelId, Maybe (Id ChannelMessageId) ) { name : String }
+discordGuildChannelNames timezone users channels =
+    SeqDict.foldl
+        (\channelId channel dict ->
+            SeqDict.foldl
+                (\threadId _ dict2 ->
+                    SeqDict.insert
+                        ( channelId, Just threadId )
+                        { name =
+                            threadName
+                                channel.name
+                                (case DiscordMessageArray.get threadId channel.messages of
+                                    Just message ->
+                                        messageToString timezone users SeqDict.empty SeqDict.empty message
+
+                                    Nothing ->
+                                        "<missing>"
+                                )
+                        }
+                        dict2
+                )
+                (SeqDict.insert ( channelId, Nothing ) { name = ChannelName.toString channel.name } dict)
+                channel.threads
+        )
+        SeqDict.empty
+        channels
+
+
 messageToString :
     Time.Zone
     -> SeqDict userId { a | name : PersonName }
@@ -1083,7 +1133,7 @@ discordChannelToFrontend guildId guild linkedDiscordUsers threadRoute channel =
             , description = channel.description
             , isForum = channel.isForum
             , messages = DmChannel.toDiscordFrontendHelper preloadMessages channel
-            , visibleMessages = VisibleMessages.init preloadMessages (IdArray.length channel.messages)
+            , visibleMessages = VisibleMessages.init preloadMessages (DiscordMessageArray.length channel.messages)
             , threads =
                 SeqDict.map
                     (\threadId thread -> Thread.discordToFrontend (Just (ViewThread threadId) == threadRoute) thread)
@@ -1748,31 +1798,31 @@ createDiscordDmChannelMessageBackend messageId message channel =
 
 createDiscordMessageBackend :
     Discord.Id Discord.MessageId
-    -> Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
+    -> DiscordMessageArray.DiscordMessage messageId
     ->
         { d
-            | messages : IdArray messageId (Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
-            , linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id messageId)
+            | messages : DiscordMessageArray messageId
+            , linkedMessageIds : DiscordMessageLinks messageId
         }
     ->
         Result
             DiscordMessageAlreadyExists
             ( Id messageId
             , { d
-                | messages : IdArray messageId (Message messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
-                , linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id messageId)
+                | messages : DiscordMessageArray messageId
+                , linkedMessageIds : DiscordMessageLinks messageId
               }
             )
 createDiscordMessageBackend messageId message channel =
-    if OneToOne.memberFirst messageId channel.linkedMessageIds then
+    if DiscordMessageLinks.memberFirst messageId channel.linkedMessageIds then
         Err DiscordMessageAlreadyExists
 
     else
-        ( IdArray.length channel.messages |> Id.fromInt
+        ( DiscordMessageArray.nextId channel.messages
         , { channel
-            | messages = IdArray.push message channel.messages
+            | messages = DiscordMessageArray.push message channel.messages
             , linkedMessageIds =
-                OneToOne.insert messageId (IdArray.length channel.messages |> Id.fromInt) channel.linkedMessageIds
+                DiscordMessageLinks.insert messageId (DiscordMessageArray.nextId channel.messages) channel.linkedMessageIds
           }
         )
             |> Ok
@@ -2099,6 +2149,61 @@ memberIsEditTypingBackend userId time channelId threadRoute guild =
             Err ()
 
 
+discordMemberIsEditTypingBackend :
+    Discord.Id Discord.UserId
+    -> Time.Posix
+    -> Discord.Id Discord.ChannelId
+    -> ThreadRouteWithMessage
+    ->
+        { d
+            | channels :
+                SeqDict
+                    (Discord.Id Discord.ChannelId)
+                    { e
+                        | messages : DiscordMessageArray ChannelMessageId
+                        , threads :
+                            SeqDict
+                                (Id ChannelMessageId)
+                                { f | messages : DiscordMessageArray ThreadMessageId }
+                    }
+            , lastTypedAt : SeqDict (Discord.Id Discord.UserId) (LastTypedAt (Discord.Id Discord.ChannelId))
+        }
+    ->
+        Result
+            ()
+            { d
+                | channels :
+                    SeqDict
+                        (Discord.Id Discord.ChannelId)
+                        { e
+                            | messages : DiscordMessageArray ChannelMessageId
+                            , threads :
+                                SeqDict
+                                    (Id ChannelMessageId)
+                                    { f | messages : DiscordMessageArray ThreadMessageId }
+                        }
+                , lastTypedAt : SeqDict (Discord.Id Discord.UserId) (LastTypedAt (Discord.Id Discord.ChannelId))
+            }
+discordMemberIsEditTypingBackend userId time channelId threadRoute guild =
+    case SeqDict.get channelId guild.channels of
+        Just channel ->
+            if discordIsOwnMessageBackend userId threadRoute channel then
+                { guild
+                    | lastTypedAt =
+                        SeqDict.insert
+                            userId
+                            { channelId = channelId, threadRoute = Id.threadRouteWithJustMessage threadRoute, time = time }
+                            guild.lastTypedAt
+                }
+                    |> Ok
+
+            else
+                Err ()
+
+        Nothing ->
+            Err ()
+
+
 memberIsEditTypingFrontend :
     userId
     -> Time.Posix
@@ -2222,22 +2327,22 @@ dmMemberIsEditTypingFrontend time userId threadRoute dmChannel =
 
 discordDmMemberIsEditTypingBackend :
     Time.Posix
-    -> userId
+    -> Discord.Id Discord.UserId
     -> Id messageId
     ->
         { c
-            | messages : IdArray messageId (Message messageId userId channelId)
-            , lastTypedAt : SeqDict userId { time : Time.Posix, messageIndex : Maybe (Id messageId) }
+            | messages : DiscordMessageArray messageId
+            , lastTypedAt : SeqDict (Discord.Id Discord.UserId) { time : Time.Posix, messageIndex : Maybe (Id messageId) }
         }
     ->
         Result
             ()
             { c
-                | messages : IdArray messageId (Message messageId userId channelId)
-                , lastTypedAt : SeqDict userId { time : Time.Posix, messageIndex : Maybe (Id messageId) }
+                | messages : DiscordMessageArray messageId
+                , lastTypedAt : SeqDict (Discord.Id Discord.UserId) { time : Time.Posix, messageIndex : Maybe (Id messageId) }
             }
 discordDmMemberIsEditTypingBackend time userId messageId dmChannel =
-    if isAuthor userId (IdArray.get messageId dmChannel.messages) then
+    if isAuthor userId (DiscordMessageArray.get messageId dmChannel.messages) then
         { dmChannel
             | lastTypedAt =
                 SeqDict.insert userId { time = time, messageIndex = Just messageId } dmChannel.lastTypedAt
@@ -2300,6 +2405,32 @@ isOwnMessageBackend userId threadRoute channel =
 
         NoThreadWithMessage messageId ->
             isAuthor userId (IdArray.get messageId channel.messages)
+
+
+discordIsOwnMessageBackend :
+    Discord.Id Discord.UserId
+    -> ThreadRouteWithMessage
+    ->
+        { a
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads :
+                SeqDict
+                    (Id ChannelMessageId)
+                    { f | messages : DiscordMessageArray ThreadMessageId }
+        }
+    -> Bool
+discordIsOwnMessageBackend userId threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadId messageId ->
+            case SeqDict.get threadId channel.threads of
+                Just thread ->
+                    isAuthor userId (DiscordMessageArray.get messageId thread.messages)
+
+                Nothing ->
+                    False
+
+        NoThreadWithMessage messageId ->
+            isAuthor userId (DiscordMessageArray.get messageId channel.messages)
 
 
 isOwnMessageFrontend :
@@ -2594,6 +2725,32 @@ addReactionEmoji emoji userId threadRoute channel =
             addReactionEmojiHelper emoji userId messageId channel
 
 
+discordAddReactionEmoji :
+    EmojiOrCustomEmoji
+    -> Discord.Id Discord.UserId
+    -> ThreadRouteWithMessage
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+discordAddReactionEmoji emoji userId threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadId messageId ->
+            { channel
+                | threads =
+                    SeqDict.updateIfExists threadId (discordAddReactionEmojiHelper emoji userId messageId) channel.threads
+            }
+
+        NoThreadWithMessage messageId ->
+            discordAddReactionEmojiHelper emoji userId messageId channel
+
+
 addReactionEmojiHelper :
     EmojiOrCustomEmoji
     -> userId
@@ -2602,6 +2759,16 @@ addReactionEmojiHelper :
     -> { a | messages : IdArray messageId (Message messageId userId channelId) }
 addReactionEmojiHelper emoji userId messageId channel =
     { channel | messages = DmChannel.updateArray messageId (Message.addReactionEmoji userId emoji) channel.messages }
+
+
+discordAddReactionEmojiHelper :
+    EmojiOrCustomEmoji
+    -> Discord.Id Discord.UserId
+    -> Id messageId
+    -> { a | messages : DiscordMessageArray messageId }
+    -> { a | messages : DiscordMessageArray messageId }
+discordAddReactionEmojiHelper emoji userId messageId channel =
+    { channel | messages = DiscordMessageArray.update messageId (Message.addReactionEmoji userId emoji) channel.messages }
 
 
 addReactionEmojiFrontend :
@@ -2705,6 +2872,53 @@ editMessageHelper time editedBy newContent attachedFiles threadRoute channel =
             editMessageHelperNoThread time editedBy newContent attachedFiles messageId channel
 
 
+discordEditMessageHelper :
+    Time.Posix
+    -> Discord.Id Discord.UserId
+    -> Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    -> ChangeAttachments
+    -> ThreadRouteWithMessage
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads :
+                SeqDict
+                    (Id ChannelMessageId)
+                    { c
+                        | messages : DiscordMessageArray ThreadMessageId
+                    }
+        }
+    ->
+        Result
+            ()
+            { b
+                | messages : DiscordMessageArray ChannelMessageId
+                , threads :
+                    SeqDict
+                        (Id ChannelMessageId)
+                        { c
+                            | messages : DiscordMessageArray ThreadMessageId
+                        }
+            }
+discordEditMessageHelper time editedBy newContent attachedFiles threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadMessageIndex messageId ->
+            case SeqDict.get threadMessageIndex channel.threads of
+                Just thread ->
+                    case discordEditMessageHelperNoThread time editedBy newContent attachedFiles messageId thread of
+                        Ok thread2 ->
+                            Ok { channel | threads = SeqDict.insert threadMessageIndex thread2 channel.threads }
+
+                        Err () ->
+                            Err ()
+
+                Nothing ->
+                    Err ()
+
+        NoThreadWithMessage messageId ->
+            discordEditMessageHelperNoThread time editedBy newContent attachedFiles messageId channel
+
+
 editMessageHelperNoThread :
     Time.Posix
     -> userId
@@ -2720,6 +2934,34 @@ editMessageHelperNoThread time editedBy newContent attachedFiles messageIndex ch
                 { channel
                     | messages =
                         IdArray.set
+                            messageIndex
+                            (UserTextMessage (Message.editUserTextMessage time newContent attachedFiles data))
+                            channel.messages
+                }
+                    |> Ok
+
+            else
+                Err ()
+
+        _ ->
+            Err ()
+
+
+discordEditMessageHelperNoThread :
+    Time.Posix
+    -> Discord.Id Discord.UserId
+    -> Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    -> ChangeAttachments
+    -> Id messageId
+    -> { b | messages : DiscordMessageArray messageId }
+    -> Result () { b | messages : DiscordMessageArray messageId }
+discordEditMessageHelperNoThread time editedBy newContent attachedFiles messageIndex channel =
+    case DiscordMessageArray.get messageIndex channel.messages of
+        Just (UserTextMessage data) ->
+            if data.createdBy == editedBy && data.content.content /= newContent then
+                { channel
+                    | messages =
+                        DiscordMessageArray.set
                             messageIndex
                             (UserTextMessage (Message.editUserTextMessage time newContent attachedFiles data))
                             channel.messages
@@ -3042,6 +3284,35 @@ removeReactionEmoji emoji userId threadRoute channel =
             removeReactionEmojiHelper emoji userId messageId channel
 
 
+discordRemoveReactionEmoji :
+    EmojiOrCustomEmoji
+    -> Discord.Id Discord.UserId
+    -> ThreadRouteWithMessage
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+discordRemoveReactionEmoji emoji userId threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadMessageIndex messageId ->
+            { channel
+                | threads =
+                    SeqDict.updateIfExists
+                        threadMessageIndex
+                        (discordRemoveReactionEmojiHelper emoji userId messageId)
+                        channel.threads
+            }
+
+        NoThreadWithMessage messageId ->
+            discordRemoveReactionEmojiHelper emoji userId messageId channel
+
+
 removeReactionEmojiHelper :
     EmojiOrCustomEmoji
     -> userId
@@ -3050,6 +3321,16 @@ removeReactionEmojiHelper :
     -> { a | messages : IdArray messageId (Message messageId userId channelId) }
 removeReactionEmojiHelper emoji userId messageId channel =
     { channel | messages = DmChannel.updateArray messageId (Message.removeReactionEmoji userId emoji) channel.messages }
+
+
+discordRemoveReactionEmojiHelper :
+    EmojiOrCustomEmoji
+    -> Discord.Id Discord.UserId
+    -> Id messageId
+    -> { a | messages : DiscordMessageArray messageId }
+    -> { a | messages : DiscordMessageArray messageId }
+discordRemoveReactionEmojiHelper emoji userId messageId channel =
+    { channel | messages = DiscordMessageArray.update messageId (Message.removeReactionEmoji userId emoji) channel.messages }
 
 
 removeReactionEmojiFrontend :
@@ -3183,13 +3464,13 @@ markAllDiscordChannelsAndThreadsAsViewedBackend currentUserId guildId guild user
                 in
                 { user2
                     | lastViewedMessage =
-                        SeqDict.insert guildOrDmId (DmChannel.latestMessageId channel) user2.lastViewedMessage
+                        SeqDict.insert guildOrDmId (DmChannel.discordLatestMessageId channel) user2.lastViewedMessage
                     , lastViewedThreadMessage =
                         SeqDict.foldl
                             (\threadId thread state ->
                                 SeqDict.insert
                                     ( guildOrDmId, threadId )
-                                    (DmChannel.latestThreadMessageId thread)
+                                    (DmChannel.discordLatestThreadMessageId thread)
                                     state
                             )
                             user2.lastViewedThreadMessage
@@ -3250,7 +3531,7 @@ markDiscordDmAsViewedBackend currentUserId channelId dmChannel user =
         | lastViewedMessage =
             SeqDict.insert
                 (DiscordGuildOrDmId (DiscordGuildOrDmId_Dm { currentUserId = currentUserId, channelId = channelId }))
-                (DmChannel.latestMessageId dmChannel)
+                (DmChannel.discordLatestMessageId dmChannel)
                 user.lastViewedMessage
     }
 
@@ -3316,6 +3597,51 @@ deleteMessageBackend userId channelId threadRoute guild =
             Err ()
 
 
+discordDeleteMessageBackend :
+    Discord.Id Discord.UserId
+    -> Discord.Id Discord.ChannelId
+    -> ThreadRouteWithMessage
+    ->
+        { a
+            | channels :
+                SeqDict
+                    (Discord.Id Discord.ChannelId)
+                    { c
+                        | messages : DiscordMessageArray ChannelMessageId
+                        , threads : SeqDict (Id ChannelMessageId) { thread | messages : DiscordMessageArray ThreadMessageId }
+                    }
+        }
+    ->
+        Result
+            ()
+            ( { a
+                | channels :
+                    SeqDict
+                        (Discord.Id Discord.ChannelId)
+                        { c
+                            | messages : DiscordMessageArray ChannelMessageId
+                            , threads : SeqDict (Id ChannelMessageId) { thread | messages : DiscordMessageArray ThreadMessageId }
+                        }
+              }
+            , { c
+                | messages : DiscordMessageArray ChannelMessageId
+                , threads : SeqDict (Id ChannelMessageId) { thread | messages : DiscordMessageArray ThreadMessageId }
+              }
+            )
+discordDeleteMessageBackend userId channelId threadRoute guild =
+    case SeqDict.get channelId guild.channels of
+        Just channel ->
+            case discordDeleteMessageBackendHelper userId threadRoute channel of
+                Ok channel2 ->
+                    Ok ( { guild | channels = SeqDict.insert channelId channel2 guild.channels }, channel2 )
+
+                _ ->
+                    Err ()
+
+        Nothing ->
+            Err ()
+
+
 deleteMessageBackendHelper :
     userId
     -> ThreadRouteWithMessage
@@ -3357,6 +3683,47 @@ deleteMessageBackendHelper userId threadRoute channel =
             deleteMessageBackendHelperNoThread userId messageId channel
 
 
+discordDeleteMessageBackendHelper :
+    Discord.Id Discord.UserId
+    -> ThreadRouteWithMessage
+    ->
+        { a
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { thread | messages : DiscordMessageArray ThreadMessageId }
+        }
+    ->
+        Result
+            ()
+            { a
+                | messages : DiscordMessageArray ChannelMessageId
+                , threads : SeqDict (Id ChannelMessageId) { thread | messages : DiscordMessageArray ThreadMessageId }
+            }
+discordDeleteMessageBackendHelper userId threadRoute channel =
+    case threadRoute of
+        ViewThreadWithMessage threadId messageId ->
+            case SeqDict.get threadId channel.threads of
+                Just thread ->
+                    case discordDeleteMessageBackendHelperNoThread userId messageId thread of
+                        Ok thread2 ->
+                            { channel
+                                | threads =
+                                    SeqDict.insert
+                                        threadId
+                                        thread2
+                                        channel.threads
+                            }
+                                |> Ok
+
+                        Err () ->
+                            Err ()
+
+                Nothing ->
+                    Err ()
+
+        NoThreadWithMessage messageId ->
+            discordDeleteMessageBackendHelperNoThread userId messageId channel
+
+
 deleteMessageBackendHelperNoThread :
     userId
     -> Id messageId
@@ -3391,6 +3758,52 @@ deleteMessageBackendHelperNoThread userId messageId channel =
                 CallStarted callStarted ->
                     if canDeleteCallMessage userId callStarted then
                         { channel | messages = IdArray.set messageId (DeletedMessage callStarted.startedAt) channel.messages }
+                            |> Ok
+
+                    else
+                        Err ()
+
+                GameStarted _ ->
+                    Err ()
+
+        Nothing ->
+            Err ()
+
+
+discordDeleteMessageBackendHelperNoThread :
+    Discord.Id Discord.UserId
+    -> Id messageId
+    -> { b | messages : DiscordMessageArray messageId }
+    -> Result () { b | messages : DiscordMessageArray messageId }
+discordDeleteMessageBackendHelperNoThread userId messageId channel =
+    case DiscordMessageArray.get messageId channel.messages of
+        Just message ->
+            case message of
+                UserTextMessage message2 ->
+                    if message2.createdBy == userId then
+                        { channel | messages = DiscordMessageArray.set messageId (DeletedMessage message2.createdAt) channel.messages }
+                            |> Ok
+
+                    else
+                        Err ()
+
+                EncryptedUserTextMessage message2 ->
+                    if message2.createdBy == userId then
+                        { channel | messages = DiscordMessageArray.set messageId (DeletedMessage message2.createdAt) channel.messages }
+                            |> Ok
+
+                    else
+                        Err ()
+
+                UserJoinedMessage _ _ _ _ ->
+                    Err ()
+
+                DeletedMessage _ ->
+                    Err ()
+
+                CallStarted callStarted ->
+                    if canDeleteCallMessage userId callStarted then
+                        { channel | messages = DiscordMessageArray.set messageId (DeletedMessage callStarted.startedAt) channel.messages }
                             |> Ok
 
                     else
@@ -3833,6 +4246,15 @@ addEmbedBackend messageId embed channel =
     { channel | messages = DmChannel.updateArray messageId (Message.addEmbed embed) channel.messages }
 
 
+discordAddEmbedBackend :
+    Id messageId
+    -> ( Url, Result e EmbedData )
+    -> { a | messages : DiscordMessageArray messageId }
+    -> { a | messages : DiscordMessageArray messageId }
+discordAddEmbedBackend messageId embed channel =
+    { channel | messages = DiscordMessageArray.update messageId (Message.addEmbed embed) channel.messages }
+
+
 addEmbedFrontend :
     Id messageId
     -> ( Url, Result e EmbedData )
@@ -3910,6 +4332,69 @@ usersMentionedOrRepliedToBackend threadRouteWithRepliedTo content members channe
         members
 
 
+discordUsersMentionedOrRepliedToBackend :
+    ThreadRouteWithMaybeMessage
+    -> Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
+    -> List (Discord.Id Discord.UserId)
+    ->
+        { a
+            | threads : SeqDict (Id ChannelMessageId) { b | messages : DiscordMessageArray ThreadMessageId }
+            , messages : DiscordMessageArray ChannelMessageId
+        }
+    -> SeqSet (Discord.Id Discord.UserId)
+discordUsersMentionedOrRepliedToBackend threadRouteWithRepliedTo content members channel =
+    let
+        userIds : SeqSet (Discord.Id Discord.UserId)
+        userIds =
+            (case threadRouteWithRepliedTo of
+                ViewThreadWithMaybeMessage threadId maybeRepliedTo ->
+                    (case SeqDict.get threadId channel.threads of
+                        Just thread ->
+                            discordRepliedToUserId maybeRepliedTo thread |> Maybe.Extra.toList
+
+                        Nothing ->
+                            []
+                    )
+                        ++ (case DiscordMessageArray.get threadId channel.messages of
+                                Just (UserTextMessage data) ->
+                                    [ data.createdBy ]
+
+                                Just (EncryptedUserTextMessage data) ->
+                                    [ data.createdBy ]
+
+                                Just (UserJoinedMessage _ userJoined _ _) ->
+                                    [ userJoined ]
+
+                                Just (DeletedMessage _) ->
+                                    []
+
+                                Just (CallStarted { startedBy }) ->
+                                    [ startedBy ]
+
+                                Just (GameStarted { startedBy }) ->
+                                    [ startedBy ]
+
+                                Nothing ->
+                                    []
+                           )
+
+                NoThreadWithMaybeMessage maybeRepliedTo ->
+                    discordRepliedToUserId maybeRepliedTo channel |> Maybe.Extra.toList
+            )
+                |> List.foldl SeqSet.insert (RichText.mentionsUser content)
+    in
+    List.foldl
+        (\userId validUserIds ->
+            if SeqSet.member userId userIds then
+                SeqSet.insert userId validUserIds
+
+            else
+                validUserIds
+        )
+        SeqSet.empty
+        members
+
+
 usersMentionedOrRepliedToFrontend :
     ThreadRouteWithMaybeMessage
     -> Nonempty (RichText userId channelId)
@@ -3965,6 +4450,38 @@ repliedToUserId maybeRepliedTo channel =
     case maybeRepliedTo of
         Just repliedTo ->
             case IdArray.get repliedTo channel.messages of
+                Just message ->
+                    case message of
+                        UserTextMessage repliedToData ->
+                            Just repliedToData.createdBy
+
+                        EncryptedUserTextMessage repliedToData ->
+                            Just repliedToData.createdBy
+
+                        UserJoinedMessage _ joinedUser _ _ ->
+                            Just joinedUser
+
+                        DeletedMessage _ ->
+                            Nothing
+
+                        CallStarted { startedBy } ->
+                            Just startedBy
+
+                        GameStarted { startedBy } ->
+                            Just startedBy
+
+                Nothing ->
+                    Nothing
+
+        Nothing ->
+            Nothing
+
+
+discordRepliedToUserId : Maybe (Id messageId) -> { a | messages : DiscordMessageArray messageId } -> Maybe (Discord.Id Discord.UserId)
+discordRepliedToUserId maybeRepliedTo channel =
+    case maybeRepliedTo of
+        Just repliedTo ->
+            case DiscordMessageArray.get repliedTo channel.messages of
                 Just message ->
                     case message of
                         UserTextMessage repliedToData ->
@@ -5037,6 +5554,36 @@ drawingHandleChangeHelperBackend changeBy change threadRoute anchor channel =
             }
 
 
+discordDrawingHandleChangeHelperBackend :
+    Discord.Id Discord.UserId
+    -> Drawing.LocalChange
+    -> ThreadRouteWithMessage
+    -> Drawing.MessageAnchor
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+    ->
+        { b
+            | messages : DiscordMessageArray ChannelMessageId
+            , threads : SeqDict (Id ChannelMessageId) { c | messages : DiscordMessageArray ThreadMessageId }
+        }
+discordDrawingHandleChangeHelperBackend changeBy change threadRoute anchor channel =
+    case threadRoute of
+        NoThreadWithMessage messageId ->
+            discordDrawingHandleChangeNoThreadBackend changeBy anchor change messageId channel
+
+        ViewThreadWithMessage threadId messageId ->
+            { channel
+                | threads =
+                    SeqDict.updateIfExists
+                        threadId
+                        (discordDrawingHandleChangeNoThreadBackend changeBy anchor change messageId)
+                        channel.threads
+            }
+
+
 drawingHandleChangeNoThreadBackend :
     userId
     -> Drawing.MessageAnchor
@@ -5047,6 +5594,19 @@ drawingHandleChangeNoThreadBackend :
 drawingHandleChangeNoThreadBackend changedBy anchor change messageId channel =
     { channel
         | messages = DmChannel.updateArray messageId (Message.handleDrawingChange changedBy anchor change) channel.messages
+    }
+
+
+discordDrawingHandleChangeNoThreadBackend :
+    Discord.Id Discord.UserId
+    -> Drawing.MessageAnchor
+    -> Drawing.LocalChange
+    -> Id messageId
+    -> { b | messages : DiscordMessageArray messageId }
+    -> { b | messages : DiscordMessageArray messageId }
+discordDrawingHandleChangeNoThreadBackend changedBy anchor change messageId channel =
+    { channel
+        | messages = DiscordMessageArray.update messageId (Message.handleDrawingChange changedBy anchor change) channel.messages
     }
 
 

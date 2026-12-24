@@ -762,7 +762,7 @@ discordGuildMessageNotification usersMentioned time sender guildId channelId thr
         channels =
             case SeqDict.get guildId model.discordGuilds of
                 Just guild ->
-                    LocalState.guildChannelNames Time.utc (DiscordUserData.names members model.discordUsers) guild.channels
+                    LocalState.discordGuildChannelNames Time.utc (DiscordUserData.names members model.discordUsers) guild.channels
 
                 Nothing ->
                     SeqDict.empty

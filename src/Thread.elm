@@ -10,7 +10,9 @@ module Thread exposing
     , backendInit
     , discordBackendInit
     , discordFrontendInit
+    , discordLoadMessages
     , discordToFrontend
+    , discordWithRepliedToMessages
     , frontendInit
     , loadMessages
     , slackBackendInit
@@ -22,6 +24,8 @@ module Thread exposing
 import Array exposing (Array)
 import Date exposing (Date)
 import Discord
+import DiscordMessageArray exposing (DiscordMessageArray)
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import Drawing
 import Effect.Time as Time
 import Id exposing (ChannelId, Id, ThreadMessageId, ThreadRouteWithMaybeMessage, UserId)
@@ -41,8 +45,8 @@ type alias BackendThread =
 
 
 type alias DiscordBackendThread =
-    { messages : IdArray ThreadMessageId (Message ThreadMessageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
-    , linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ThreadMessageId)
+    { messages : DiscordMessageArray ThreadMessageId
+    , linkedMessageIds : DiscordMessageLinks ThreadMessageId
     , dateDividerDrawings : SeqDict Date (Drawing.Drawing (Discord.Id Discord.UserId))
     }
 
@@ -114,8 +118,8 @@ frontendInit =
 
 discordBackendInit : DiscordBackendThread
 discordBackendInit =
-    { messages = IdArray.empty
-    , linkedMessageIds = OneToOne.empty
+    { messages = DiscordMessageArray.empty
+    , linkedMessageIds = DiscordMessageLinks.empty
     , dateDividerDrawings = SeqDict.empty
     }
 
@@ -138,8 +142,8 @@ toFrontend preloadMessages thread =
 
 discordToFrontend : Bool -> DiscordBackendThread -> DiscordFrontendThread
 discordToFrontend preloadMessages thread =
-    { messages = loadMessages preloadMessages thread.messages
-    , visibleMessages = VisibleMessages.init preloadMessages (IdArray.length thread.messages)
+    { messages = discordLoadMessages preloadMessages thread.messages
+    , visibleMessages = VisibleMessages.init preloadMessages (DiscordMessageArray.length thread.messages)
     , dateDividerDrawings = thread.dateDividerDrawings
     }
 
@@ -187,6 +191,54 @@ loadMessages preloadMessages messages =
         |> MessageArray.setMany referencedMessages
 
 
+discordLoadMessages :
+    Bool
+    -> DiscordMessageArray messageId
+    -> MessageArray messageId (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId)
+discordLoadMessages preloadMessages messages =
+    let
+        messageCount : Int
+        messageCount =
+            DiscordMessageArray.length messages
+
+        oldestLoaded : Int
+        oldestLoaded =
+            if preloadMessages then
+                messageCount - VisibleMessages.pageSize |> max 0
+
+            else
+                -- Load the latest message for each channel/thread in case it's needed for a preview somewhere
+                messageCount - 1 |> max 0
+
+        messagesToLoad : Array (DiscordMessageArray.DiscordMessage messageId)
+        messagesToLoad =
+            DiscordMessageArray.slice (Id.fromInt oldestLoaded) (Id.fromInt messageCount) messages
+                |> List.map Tuple.second
+                |> Array.fromList
+
+        referencedMessages : List ( Id messageId, DiscordMessageArray.DiscordMessage messageId )
+        referencedMessages =
+            Array.foldl
+                (\message list ->
+                    case Message.repliedToMessage message of
+                        Just repliedToId ->
+                            case DiscordMessageArray.get repliedToId messages of
+                                Just repliedTo ->
+                                    ( repliedToId, repliedTo ) :: list
+
+                                Nothing ->
+                                    list
+
+                        Nothing ->
+                            list
+                )
+                []
+                messagesToLoad
+    in
+    MessageArray.fromArray messageCount (Id.fromInt oldestLoaded) messagesToLoad
+        |> MessageArray.setMany referencedMessages
+
+
 {-| Adds the messages that `loaded` reply to, so a reply can show what it replied to even when
 that message is older than the page being sent.
 -}
@@ -204,6 +256,33 @@ withRepliedToMessages messages loaded =
 
                     else
                         case IdArray.get repliedToId messages of
+                            Just repliedTo ->
+                                SeqDict.insert repliedToId repliedTo dict
+
+                            Nothing ->
+                                dict
+
+                Nothing ->
+                    dict
+        )
+        loaded
+        loaded
+
+
+discordWithRepliedToMessages :
+    DiscordMessageArray messageId
+    -> SeqDict (Id messageId) (DiscordMessageArray.DiscordMessage messageId)
+    -> SeqDict (Id messageId) (DiscordMessageArray.DiscordMessage messageId)
+discordWithRepliedToMessages messages loaded =
+    SeqDict.foldl
+        (\_ message dict ->
+            case Message.repliedToMessage message of
+                Just repliedToId ->
+                    if SeqDict.member repliedToId dict then
+                        dict
+
+                    else
+                        case DiscordMessageArray.get repliedToId messages of
                             Just repliedTo ->
                                 SeqDict.insert repliedToId repliedTo dict
 

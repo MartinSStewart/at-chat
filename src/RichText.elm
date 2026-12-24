@@ -65,6 +65,7 @@ import CssPixels exposing (CssPixels)
 import CustomEmoji exposing (CustomEmojiData, EmojiName)
 import Dict exposing (Dict)
 import Discord exposing (EmbedType(..))
+import DiscordMessageLinks exposing (DiscordMessageLinks)
 import Drawing exposing (Drawing)
 import Effect.Browser.Dom as Dom exposing (HtmlId)
 import Effect.Time as Time
@@ -7044,7 +7045,7 @@ fromDiscord :
     ->
         SeqDict
             (Discord.Id Discord.ChannelId)
-            { b | linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId) }
+            { b | linkedMessageIds : DiscordMessageLinks ChannelMessageId }
     -> List (Id StickerId)
     -> Discord.OptionalData (List Discord.MessageSnapshot)
     -> Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
@@ -7098,7 +7099,7 @@ off of, which is how at-chat keeps track of threads.
 discordThreadMention :
     SeqDict
         (Discord.Id Discord.ChannelId)
-        { b | linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId) }
+        { b | linkedMessageIds : DiscordMessageLinks ChannelMessageId }
     -> Discord.Id Discord.ChannelId
     -> Maybe (Id ChannelMessageId)
     -> ( Discord.Id Discord.ChannelId, Maybe (Id ChannelMessageId) )
@@ -7116,7 +7117,7 @@ discordThreadMention channels channelId maybeThread =
             (\parentId channel found ->
                 case found of
                     Nothing ->
-                        OneToOne.second messageId channel.linkedMessageIds
+                        DiscordMessageLinks.second messageId channel.linkedMessageIds
                             |> Maybe.map (\threadId -> ( parentId, Just threadId ))
 
                     Just _ ->
@@ -7904,7 +7905,7 @@ toDiscord :
     ->
         SeqDict
             (Discord.Id Discord.ChannelId)
-            { b | linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId) }
+            { b | linkedMessageIds : DiscordMessageLinks ChannelMessageId }
     -> Nonempty (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
     -> Result Int String
 toDiscord customEmojis2 channels content =
@@ -7947,7 +7948,7 @@ toDiscordHelper :
     ->
         SeqDict
             (Discord.Id Discord.ChannelId)
-            { b | linkedMessageIds : OneToOne (Discord.Id Discord.MessageId) (Id ChannelMessageId) }
+            { b | linkedMessageIds : DiscordMessageLinks ChannelMessageId }
     -> List (RichText (Discord.Id Discord.UserId) (Discord.Id Discord.ChannelId))
     -> String
 toDiscordHelper customEmojis2 channels content =
@@ -7967,7 +7968,7 @@ toDiscordHelper customEmojis2 channels content =
                                         (\_ channel data ->
                                             case data of
                                                 Nothing ->
-                                                    OneToOne.first threadId channel.linkedMessageIds
+                                                    DiscordMessageLinks.first threadId channel.linkedMessageIds
 
                                                 Just _ ->
                                                     data

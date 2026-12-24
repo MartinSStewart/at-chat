@@ -17,6 +17,7 @@ import ChannelName
 import CustomEmoji
 import Dict exposing (Dict)
 import Discord
+import DiscordMessageArray
 import DiscordUserData exposing (DiscordUserData(..))
 import DmChannel
 import DmChannelId exposing (DmChannelId)
@@ -561,9 +562,9 @@ addDiscordGuild ( guildId, guild ) summary =
                                 (Discord.idToString channelId)
                                 { name = ChannelName.toString channel.name
                                 , bytes = encodedWidth (WireHelper.encodeDiscordGuildChannel ( channelId, channel ))
-                                , messages = IdArray.length channel.messages
+                                , messages = DiscordMessageArray.length channel.messages
                                 , threads = SeqDict.size channel.threads
-                                , threadMessages = SeqDict.foldl (\_ thread total -> total + IdArray.length thread.messages) 0 channel.threads
+                                , threadMessages = SeqDict.foldl (\_ thread total -> total + DiscordMessageArray.length thread.messages) 0 channel.threads
                                 }
                                 dict
                         )
@@ -636,7 +637,7 @@ addDiscordDmChannel ( channelId, dmChannel ) summary =
                             )
                         |> String.join " & "
                 , bytes = encodedWidth (WireHelper.encodeDiscordDmChannel ( channelId, dmChannel ))
-                , messages = IdArray.length dmChannel.messages
+                , messages = DiscordMessageArray.length dmChannel.messages
                 , threads = 0
                 , threadMessages = 0
                 }

@@ -32,6 +32,7 @@ import Coord exposing (Coord)
 import CssPixels exposing (CssPixels)
 import Date exposing (Date)
 import Discord
+import DiscordMessageArray
 import DiscordUserData exposing (DiscordUserData)
 import DmChannel exposing (E2eeStatus)
 import Drawing exposing (Drawing)
@@ -190,11 +191,15 @@ discordGuildChannel channel =
         { name = channel.name
         , description = channel.description
         , isForum = channel.isForum
-        , messages = channel.messages
+        , messages = DiscordMessageArray.toList channel.messages |> IdArray.fromList
         , status = channel.status
         , threads =
             SeqDict.map
-                (\_ thread -> { messages = thread.messages, dateDividerDrawings = thread.dateDividerDrawings })
+                (\_ thread ->
+                    { messages = DiscordMessageArray.toList thread.messages |> IdArray.fromList
+                    , dateDividerDrawings = thread.dateDividerDrawings
+                    }
+                )
                 channel.threads
         , dateDividerDrawings = channel.dateDividerDrawings
         , permissionOverwrites = channel.permissionOverwrites
@@ -205,7 +210,7 @@ discordGuildChannel channel =
 discordDmChannel : DmChannel.DiscordDmChannel -> String
 discordDmChannel channel =
     DiscordDmChannelExport
-        { messages = channel.messages
+        { messages = DiscordMessageArray.toList channel.messages |> IdArray.fromList
         , members = channel.members
         , dateDividerDrawings = channel.dateDividerDrawings
         }
